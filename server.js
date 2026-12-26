@@ -18,6 +18,7 @@ const isLocal = !process.env.DATABASE_URL;
 
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || null;
 const SYNC_API_KEY = process.env.SYNC_API_KEY || null;
+const WIDGET_API_KEY = process.env.WIDGET_API_KEY || null;
 
 app.use(express.json({ limit: '10mb' }));
 
@@ -754,6 +755,92 @@ app.delete('/api/budgets/:id', requireAuth, async (req, res) => {
   }
   await pool.query('DELETE FROM budgets WHERE id = $1', [id]);
   res.json({ success: true });
+});
+
+// ── Widget summary (read-only, for Scriptable home-screen widgets) ──
+// Auth: WIDGET_API_KEY (read-only, safe to store on the phone), the sync
+// key, or a login JWT. Pass ?today=YYYY-MM-DD in the phone's timezone so
+// week/month boundaries match local time.
+function requireWidgetAuth(req, res, next) {
+  const header = req.headers['authorization'];
+  if (WIDGET_API_KEY && header === `Bearer ${WIDGET_API_KEY}`) return next();
+  return requireAuthOrSyncKey(req, res, next);
+}
+
+app.get('/api/widget/summary', requireWidgetAuth, async (req, res) => {
+  const accountId = parseInt(req.query.account_id) || 1;
+  const todayStr = /^\d{4}-\d{2}-\d{2}$/.test(req.query.today || '')
+    ? req.query.today
+    : new Date().toISOString().slice(0, 10);
+  const today = new Date(todayStr + 'T00:00:00Z');
+  const monday = new Date(today);
+  monday.setUTCDate(today.getUTCDate() - ((today.getUTCDay() + 6) % 7));
+  const sunday = new Date(monday);
+  sunday.setUTCDate(monday.getUTCDate() + 6);
+  const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+  const fmt = d => d.toISOString().slice(0, 10);
+  const rangeStart = fmt(monday < monthStart ? monday : monthStart);
+
+  const account = await getAccount(accountId);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
+
+  let rows, catRows;
+  if (isLocal) {
+    rows = mem.expenses.filter(e => e.account_id === accountId && String(e.date).slice(0, 10) >= rangeStart);
+    catRows = mem.categories;
+  } else {
+    rows = (await pool.query(
+      'SELECT amount, category, description, date::text AS date, type FROM expenses WHERE account_id = $1 AND date >= $2 ORDER BY date DESC, created_at DESC',
+      [accountId, rangeStart]
+    )).rows;
+    catRows = (await pool.query('SELECT name, color FROM categories')).rows;
+  }
+  const colorOf = name => catRows.find(c => c.name === name)?.color || '#6B7280';
+
+  function summarize(startStr, endStr) {
+    const inRange = rows.filter(e => {
+      const d = String(e.date).slice(0, 10);
+      return d >= startStr && d <= endStr;
+    });
+    const spent = inRange.filter(e => e.type !== 'income').reduce((s, e) => s + parseFloat(e.amount), 0);
+    const income = inRange.filter(e => e.type === 'income').reduce((s, e) => s + parseFloat(e.amount), 0);
+    const byCat = {};
+    for (const e of inRange) {
+      if (e.type === 'income') continue;
+      byCat[e.category] = (byCat[e.category] || 0) + parseFloat(e.amount);
+    }
+    return {
+      start: startStr,
+      end: endStr,
+      spent: Math.round(spent * 100) / 100,
+      income: Math.round(income * 100) / 100,
+      net: Math.round((income - spent) * 100) / 100,
+      by_category: Object.entries(byCat)
+        .map(([category, total]) => ({ category, total: Math.round(total * 100) / 100, color: colorOf(category) }))
+        .sort((a, b) => b.total - a.total),
+    };
+  }
+
+  const recent = [...rows]
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+    .slice(0, 5)
+    .map(e => ({
+      description: e.description,
+      amount: parseFloat(e.amount),
+      type: e.type,
+      category: e.category,
+      date: String(e.date).slice(0, 10),
+    }));
+
+  res.json({
+    balance: {
+      current: await balanceAt(account, todayStr),
+      anchor_as_of: account.balance_as_of ? String(account.balance_as_of).slice(0, 10) : null,
+    },
+    week: summarize(fmt(monday), fmt(sunday)),
+    month: summarize(fmt(monthStart), todayStr),
+    recent,
+  });
 });
 
 // ── Serve frontend ─────────────────────────────────────────────
