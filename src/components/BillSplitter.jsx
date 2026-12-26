@@ -492,7 +492,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
       remainder -= 1;
     }
     return personTotalsRaw.map((p, i) => ({ ...p, total: cents[i] / 100 }));
-  });
+  })();
 
   const showSummary = people.length > 0 && subtotal > 0;
   const hasContent  = items.length > 0 || people.length > 0;
@@ -1080,7 +1080,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
             const hasPaid = !!paidStatus[p.name];
             return (
               <div key={p.name} className={`split-person-row ${isPayer || hasPaid ? 'split-person-payer' : ''}`}>
-                <div className="split-person-avatar">{p.name[0].toUpperCase()}</div>
+                <div className="split-person-avatar">{(p.name?.[0] || '?').toUpperCase()}</div>
                 <div className="split-person-info">
                   <div className="split-person-name">
                     {p.name}
