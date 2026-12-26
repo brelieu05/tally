@@ -72,6 +72,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   const [saveVenmo, setSaveVenmo]         = useState('');
   const [saveZelle, setSaveZelle]         = useState('');
   const [savePhone, setSavePhone]         = useState('');
+  const [saveName, setSaveName]           = useState('');
 
   const [paidStatus, setPaidStatus] = useState({}); // { [personName]: true } for people who paid
 
@@ -93,9 +94,22 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   // so polling never clobbers unsaved local edits and saves don't echo.
   const versionRef   = useRef(null);
   const lastSavedRef = useRef(null);
+  const extraRef     = useRef({}); // server fields the client doesn't edit (e.g. autoPaid)
 
   function buildPayload() {
-    return { billName, people, items, tax, taxMode, tip, tipMode, discount, discountMode, paidBy, venmo, zelle, paidStatus, splitCategory, splitExpenseId };
+    return { ...extraRef.current, billName, people, items, tax, taxMode, tip, tipMode, discount, discountMode, paidBy, venmo, zelle, paidStatus, splitCategory, splitExpenseId };
+  }
+
+  function buildPayloadFrom(data, extra) {
+    return {
+      ...extra,
+      billName: data.billName ?? '', people: data.people ?? [], items: data.items ?? [],
+      tax: data.tax ?? '7.25', taxMode: data.taxMode ?? '%', tip: data.tip ?? '',
+      tipMode: data.tipMode ?? '%', discount: data.discount ?? '', discountMode: data.discountMode ?? '%',
+      paidBy: data.paidBy ?? '', venmo: data.venmo ?? '', zelle: data.zelle ?? '',
+      paidStatus: data.paidStatus ?? {}, splitCategory: data.splitCategory ?? '',
+      splitExpenseId: data.splitExpenseId ?? null,
+    };
   }
 
   function applyServerData(data) {
@@ -120,15 +134,11 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     setSplitCategory(data.splitCategory ?? '');
     setSplitExpenseId(data.splitExpenseId ?? null);
     versionRef.current = data.version ?? null;
-    const { version, ...rest } = data;
-    lastSavedRef.current = JSON.stringify({
-      billName: rest.billName ?? '', people: rest.people ?? [], items: rest.items ?? [],
-      tax: rest.tax ?? '7.25', taxMode: rest.taxMode ?? '%', tip: rest.tip ?? '',
-      tipMode: rest.tipMode ?? '%', discount: rest.discount ?? '', discountMode: rest.discountMode ?? '%',
-      paidBy: rest.paidBy ?? '', venmo: rest.venmo ?? '', zelle: rest.zelle ?? '',
-      paidStatus: rest.paidStatus ?? {}, splitCategory: rest.splitCategory ?? '',
-      splitExpenseId: rest.splitExpenseId ?? null,
-    });
+    const { version, billName: _b, people: _p, items: _i, tax: _t, taxMode: _tm, tip: _tip,
+      tipMode: _tipm, discount: _d, discountMode: _dm, paidBy: _pb, venmo: _v, zelle: _z,
+      paidStatus: _ps, splitCategory: _sc, splitExpenseId: _se, ...extra } = data;
+    extraRef.current = extra;
+    lastSavedRef.current = JSON.stringify(buildPayloadFrom(data, extra));
   }
 
   const shareInputRef                   = useRef(null);
@@ -308,7 +318,38 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     setter(formatPhone(raw));
   }
 
+  function renamePerson(oldName, newName) {
+    const next = newName.trim();
+    if (!next || next === oldName || people.includes(next)) return oldName;
+    setPeople(prev => prev.map(p => p === oldName ? next : p));
+    setItems(prev => prev.map(item => ({
+      ...item,
+      assignedTo: item.assignedTo.map(p => p === oldName ? next : p),
+    })));
+    if (paidBy === oldName) setPaidBy(next);
+    setPaidStatus(prev => {
+      if (!(oldName in prev)) return prev;
+      const { [oldName]: v, ...rest } = prev;
+      return { ...rest, [next]: v };
+    });
+    if (extraRef.current.autoPaid?.[oldName]) {
+      const { [oldName]: v, ...rest } = extraRef.current.autoPaid;
+      extraRef.current = { ...extraRef.current, autoPaid: { ...rest, [next]: v } };
+    }
+    return next;
+  }
+
+  function saveContactForm() {
+    const oldName = savingContact;
+    const newName = renamePerson(oldName, saveName);
+    persistContact(newName, saveVenmo, saveZelle, savePhone);
+    if (newName !== oldName && savedContacts.some(c => c.name === oldName)) {
+      removeContact(oldName); // move the saved contact to the new name
+    }
+  }
+
   function openSaveForm(name) {
+    setSaveName(name);
     const existing = savedContacts.find(c => c.name === name);
     const v = existing?.venmo || '';
     setSaveVenmo(v && !v.startsWith('@') ? '@' + v : v);
@@ -743,8 +784,18 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
           )}
           {savingContact && (
             <div className="contact-save-form">
-              <div className="contact-save-title">Save "{savingContact}"</div>
+              <div className="contact-save-title">Edit person</div>
               <div className="split-pct-wrap">
+                <span className="split-payment-prefix">Name</span>
+                <input
+                  className="text-input split-payment-input"
+                  placeholder="Name"
+                  value={saveName}
+                  onChange={e => setSaveName(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && saveContactForm()}
+                />
+              </div>
+              <div className="split-pct-wrap" style={{ marginTop: 8 }}>
                 <span className="split-payment-prefix">Venmo</span>
                 <span className="split-payment-at">@</span>
                 <input
@@ -762,7 +813,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
                   placeholder="phone or email"
                   value={saveZelle}
                   onChange={e => handleZelleChange(e.target.value, setSaveZelle)}
-                  onKeyDown={e => e.key === 'Enter' && persistContact(savingContact, saveVenmo, saveZelle, savePhone)}
+                  onKeyDown={e => e.key === 'Enter' && saveContactForm()}
                 />
               </div>
               <div className="split-pct-wrap" style={{ marginTop: 8 }}>
@@ -773,12 +824,12 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
                   inputMode="tel"
                   value={savePhone}
                   onChange={e => setSavePhone(formatPhone(e.target.value))}
-                  onKeyDown={e => e.key === 'Enter' && persistContact(savingContact, saveVenmo, saveZelle, savePhone)}
+                  onKeyDown={e => e.key === 'Enter' && saveContactForm()}
                 />
               </div>
               <div className="contact-save-actions">
                 <button className="contact-save-cancel" onClick={() => setSavingContact(null)}>Cancel</button>
-                <button className="contact-save-confirm" onClick={() => persistContact(savingContact, saveVenmo, saveZelle, savePhone)}>Save</button>
+                <button className="contact-save-confirm" onClick={saveContactForm}>Save</button>
               </div>
             </div>
           )}
