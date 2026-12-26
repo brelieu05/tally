@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faPlus, faScissors, faLink, faCheck, faCamera, faXmark, faReceipt, faUpload } from '@fortawesome/free-solid-svg-icons';
+import { faPlus, faScissors, faLink, faCheck, faCamera, faXmark, faReceipt, faUpload, faMessage } from '@fortawesome/free-solid-svg-icons';
 import { faTrashCan } from '@fortawesome/free-regular-svg-icons';
 
 const TIP_PRESETS = [15, 18, 20];
@@ -401,9 +401,8 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   }, [shareId, billName, people, items, tax, taxMode, tip, tipMode, discount, discountMode, paidBy, venmo, zelle, paidStatus, splitCategory, splitExpenseId]);
 
   // ── Share ─────────────────────────────────────────────────────
-  async function copyShareLink() {
-    setSharing(true);
-    try {
+  // Save the bill (creating it if needed) and return its share id.
+  async function ensureShareId() {
       const payload = buildPayload();
       let id = shareId;
       if (id) {
@@ -435,8 +434,15 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
         setShareId(id);
         window.history.replaceState(null, '', `/split/${id}`);
       }
-      const url = `${window.location.origin}/split/${id}`;
       onDirtyChange?.(false);
+      return id;
+  }
+
+  async function copyShareLink() {
+    setSharing(true);
+    try {
+      const id = await ensureShareId();
+      const url = `${window.location.origin}/split/${id}`;
       let copyOk = false;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         try { await navigator.clipboard.writeText(url); copyOk = true; } catch (_) {}
@@ -560,6 +566,45 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     }
   }
 
+  // Open Messages with a group text: per-person summary, pay-to info,
+  // and the split link at the bottom. Recipients come from saved
+  // contacts' Zelle numbers when they look like phone numbers;
+  // anyone without one can be added manually in Messages.
+  const [texting, setTexting] = useState(false);
+  async function textGroup() {
+    setTexting(true);
+    try {
+      const id = await ensureShareId();
+      const url = `${window.location.origin}/split/${id}`;
+      const lines = personTotals.map(p => {
+        if (p.name === paidBy) return `${p.name} paid — share $${p.total.toFixed(2)}`;
+        return `${p.name} owes $${p.total.toFixed(2)}${paidStatus[p.name] ? ' (paid ✓)' : ''}`;
+      });
+      const payTo = [venmo && `Venmo ${venmo}`, zelle && `Zelle ${zelle}`].filter(Boolean).join(' · ');
+      const message = [
+        `${billName || 'Split bill'} — $${grandTotal.toFixed(2)} total`,
+        ...lines,
+        ...(payTo ? [`Pay ${paidBy || 'me'}: ${payTo}`] : []),
+        '',
+        url,
+      ].join('\n');
+      const numbers = people
+        .filter(p => p && p !== MY_NAME)
+        .map(p => {
+          const contact = savedContacts.find(c => c.name === p);
+          const digits = (contact?.zelle || '').replace(/\D/g, '');
+          return digits.length >= 10 ? digits : null;
+        })
+        .filter(Boolean);
+      const smsUrl = numbers.length
+        ? `sms:${numbers.join(',')}&body=${encodeURIComponent(message)}`
+        : `sms:&body=${encodeURIComponent(message)}`;
+      window.location.href = smsUrl;
+    } finally {
+      setTexting(false);
+    }
+  }
+
   const shareBtn = (
     <button
       className={`split-share-btn ${copied ? 'copied' : ''}`}
@@ -590,7 +635,18 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
         <div className="card-header">
           <span className="card-title">People</span>
           {people.length > 0 && <span className="badge" style={{ marginLeft: 6 }}>{people.length}</span>}
-          <div style={{ marginLeft: 'auto' }}>{shareBtn}</div>
+          <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
+            <button
+              className="split-share-btn"
+              onClick={textGroup}
+              disabled={!hasContent || texting}
+              title="Text the group a summary + link"
+            >
+              <FontAwesomeIcon icon={faMessage} />
+              {texting ? 'Saving…' : 'Text group'}
+            </button>
+            {shareBtn}
+          </div>
         </div>
         <div className="card-body">
           {/* Name input with autocomplete */}
