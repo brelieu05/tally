@@ -29,9 +29,10 @@ function formatWeekLabel(monday) {
   return `${monday.toLocaleDateString('en-US', opts)} – ${sunday.toLocaleDateString('en-US', opts)}`;
 }
 
-export default function WeeklyBreakdown({ categories, token, balance, expenses, accountId }) {
+export default function WeeklyBreakdown({ categories, token, balance, accountId }) {
   const [monday, setMonday] = useState(() => getMondayOfWeek(new Date()));
   const [data, setData] = useState(null);
+  const [periodBalance, setPeriodBalance] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeDay, setActiveDay] = useState(null);
 
@@ -40,10 +41,21 @@ export default function WeeklyBreakdown({ categories, token, balance, expenses, 
   async function fetchData() {
     setLoading(true);
     try {
-      const res = await fetch(`/api/expenses/weekly?week_start=${toDateStr(monday)}&account_id=${accountId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const beforeStr = toDateStr(addDays(monday, -1));
+      const endStr = toDateStr(addDays(monday, 6));
+      const [res, balRes] = await Promise.all([
+        fetch(`/api/expenses/weekly?week_start=${toDateStr(monday)}&account_id=${accountId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`/api/accounts/${accountId}/balance?dates=${beforeStr},${endStr}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
       setData(await res.json());
+      const bal = await balRes.json();
+      setPeriodBalance(bal.anchor_amount !== null && bal.anchor_amount !== undefined
+        ? { before: bal.at[beforeStr], after: bal.at[endStr] }
+        : null);
     } finally {
       setLoading(false);
     }
@@ -59,19 +71,8 @@ export default function WeeklyBreakdown({ categories, token, balance, expenses, 
   const isCurrentWeek = toDateStr(monday) === toDateStr(getMondayOfWeek(new Date()));
   const todayStr = toDateStr(new Date());
 
-  const periodStartStr = toDateStr(monday);
-  const periodEndStr   = toDateStr(addDays(monday, 6));
-  const allEntries     = expenses || [];
-  const totalAllSpent  = allEntries.filter(e => e.type !== 'income').reduce((s, e) => s + Number(e.amount), 0);
-  const totalAllIncome = allEntries.filter(e => e.type === 'income').reduce((s, e) => s + Number(e.amount), 0);
-  const currentBalance = balance !== null ? balance - totalAllSpent + totalAllIncome : null;
-
-  const spentAfterPeriod  = allEntries.filter(e => e.type !== 'income' && e.date > periodEndStr).reduce((s, e) => s + Number(e.amount), 0);
-  const incomeAfterPeriod = allEntries.filter(e => e.type === 'income'  && e.date > periodEndStr).reduce((s, e) => s + Number(e.amount), 0);
-  const periodIncome      = allEntries.filter(e => e.type === 'income'  && e.date >= periodStartStr && e.date <= periodEndStr).reduce((s, e) => s + Number(e.amount), 0);
-
-  const balanceAfter  = balance !== null ? currentBalance + spentAfterPeriod - incomeAfterPeriod : null;
-  const balanceBefore = balance !== null ? balanceAfter + Number(data?.total || 0) - periodIncome : null;
+  const balanceAfter  = periodBalance ? periodBalance.after : null;
+  const balanceBefore = periodBalance ? periodBalance.before : null;
 
   const colorFor = (name) => categories.find(c => c.name === name)?.color || '#6B7280';
 
@@ -101,7 +102,7 @@ export default function WeeklyBreakdown({ categories, token, balance, expenses, 
           </button>
         </div>
 
-        {!loading && balance !== null && (
+        {!loading && periodBalance !== null && (
           <div className="period-balance-row">
             <div className="period-balance-col">
               <span className="period-balance-label">Start</span>

@@ -18,9 +18,10 @@ function addMonths(date, n) {
   return d;
 }
 
-export default function MonthlyBreakdown({ categories, token, balance, expenses, accountId }) {
+export default function MonthlyBreakdown({ categories, token, balance, accountId }) {
   const [current, setCurrent] = useState(() => new Date());
   const [data, setData] = useState(null);
+  const [periodBalance, setPeriodBalance] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const { year, month } = getYearMonth(current);
@@ -30,10 +31,22 @@ export default function MonthlyBreakdown({ categories, token, balance, expenses,
   async function fetchData() {
     setLoading(true);
     try {
-      const res = await fetch(`/api/expenses/monthly?year=${year}&month=${month}&account_id=${accountId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const before = new Date(year, month - 1, 0); // last day of previous month
+      const beforeStr = `${before.getFullYear()}-${String(before.getMonth() + 1).padStart(2, '0')}-${String(before.getDate()).padStart(2, '0')}`;
+      const endStr = `${year}-${String(month).padStart(2, '0')}-${new Date(year, month, 0).getDate()}`;
+      const [res, balRes] = await Promise.all([
+        fetch(`/api/expenses/monthly?year=${year}&month=${month}&account_id=${accountId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`/api/accounts/${accountId}/balance?dates=${beforeStr},${endStr}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
       setData(await res.json());
+      const bal = await balRes.json();
+      setPeriodBalance(bal.anchor_amount !== null && bal.anchor_amount !== undefined
+        ? { before: bal.at[beforeStr], after: bal.at[endStr] }
+        : null);
     } finally {
       setLoading(false);
     }
@@ -49,19 +62,8 @@ export default function MonthlyBreakdown({ categories, token, balance, expenses,
   const totalItems = data?.byCategory?.reduce((s, c) => s + c.count, 0) || 0;
   const weekLabels = ['Week 1', 'Week 2', 'Week 3', 'Week 4', 'Week 5'];
 
-  const periodStartStr = `${year}-${String(month).padStart(2, '0')}-01`;
-  const periodEndStr   = `${year}-${String(month).padStart(2, '0')}-${new Date(year, month, 0).getDate()}`;
-  const allEntries     = expenses || [];
-  const totalAllSpent  = allEntries.filter(e => e.type !== 'income').reduce((s, e) => s + Number(e.amount), 0);
-  const totalAllIncome = allEntries.filter(e => e.type === 'income').reduce((s, e) => s + Number(e.amount), 0);
-  const currentBalance = balance !== null ? balance - totalAllSpent + totalAllIncome : null;
-
-  const spentAfterPeriod  = allEntries.filter(e => e.type !== 'income' && e.date > periodEndStr).reduce((s, e) => s + Number(e.amount), 0);
-  const incomeAfterPeriod = allEntries.filter(e => e.type === 'income'  && e.date > periodEndStr).reduce((s, e) => s + Number(e.amount), 0);
-  const periodIncome      = allEntries.filter(e => e.type === 'income'  && e.date >= periodStartStr && e.date <= periodEndStr).reduce((s, e) => s + Number(e.amount), 0);
-
-  const balanceAfter  = balance !== null ? currentBalance + spentAfterPeriod - incomeAfterPeriod : null;
-  const balanceBefore = balance !== null ? balanceAfter + Number(data?.total || 0) - periodIncome : null;
+  const balanceAfter  = periodBalance ? periodBalance.after : null;
+  const balanceBefore = periodBalance ? periodBalance.before : null;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -76,7 +78,7 @@ export default function MonthlyBreakdown({ categories, token, balance, expenses,
           </button>
         </div>
 
-        {!loading && balance !== null && (
+        {!loading && periodBalance !== null && (
           <div className="period-balance-row">
             <div className="period-balance-col">
               <span className="period-balance-label">Start</span>

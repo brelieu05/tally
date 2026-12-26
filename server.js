@@ -23,7 +23,7 @@ app.use(express.json({ limit: '10mb' }));
 
 // ── In-memory store (local dev) ────────────────────────────────
 const mem = {
-  accounts:   [{ id: 1, name: 'Main' }],
+  accounts:   [{ id: 1, name: 'Main', balance_amount: null, balance_as_of: null, balance_updated_at: null }],
   loans:         [],
   nextLoanId:    1,
   budgets:       [],
@@ -80,6 +80,9 @@ async function initDb() {
     ALTER TABLE expenses ADD COLUMN IF NOT EXISTS type       TEXT    NOT NULL DEFAULT 'expense';
     ALTER TABLE expenses ADD COLUMN IF NOT EXISTS account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE;
     ALTER TABLE expenses ADD COLUMN IF NOT EXISTS external_id TEXT;
+    ALTER TABLE accounts ADD COLUMN IF NOT EXISTS balance_amount     NUMERIC(12,2);
+    ALTER TABLE accounts ADD COLUMN IF NOT EXISTS balance_as_of      DATE;
+    ALTER TABLE accounts ADD COLUMN IF NOT EXISTS balance_updated_at TIMESTAMPTZ;
     CREATE UNIQUE INDEX IF NOT EXISTS expenses_external_id_key
       ON expenses (external_id) WHERE external_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS loans (
@@ -333,9 +336,97 @@ app.delete('/api/loans/:id', requireAuth, async (req, res) => {
 
 // ── Accounts ───────────────────────────────────────────────────
 app.get('/api/accounts', requireAuth, async (req, res) => {
-  if (isLocal) return res.json([...mem.accounts]);
-  const { rows } = await pool.query('SELECT id, name FROM accounts ORDER BY created_at');
+  if (isLocal) return res.json(mem.accounts.map(({ balance_updated_at, ...a }) => a));
+  const { rows } = await pool.query(
+    'SELECT id, name, balance_amount, balance_as_of::text AS balance_as_of FROM accounts ORDER BY created_at'
+  );
   res.json(rows);
+});
+
+// Balance model: an anchor (amount as of a date) stored on the account.
+// The balance on any date is the anchor plus net entry flow between the
+// anchor date and that date, computed over ALL entries server-side.
+// Entries dated the anchor day count only if created after the anchor was
+// set, so a same-day re-anchor (manual or bank sync) never double-counts
+// entries the anchor already reflects, while later manual entries adjust it.
+async function balanceAt(account, targetDate) {
+  if (account.balance_amount === null || account.balance_amount === undefined) return null;
+  const anchor = parseFloat(account.balance_amount);
+  const asOf = String(account.balance_as_of).slice(0, 10);
+  const updatedAt = account.balance_updated_at ? new Date(account.balance_updated_at).getTime() : 0;
+  const flowOf = e => (e.type === 'income' ? 1 : -1) * parseFloat(e.amount);
+  if (isLocal) {
+    let flow = 0;
+    for (const e of mem.expenses) {
+      if (e.account_id !== account.id) continue;
+      const d = String(e.date).slice(0, 10);
+      if (d > asOf && d <= targetDate) flow += flowOf(e);
+      else if (d > targetDate && d <= asOf) flow -= flowOf(e);
+      else if (d === asOf && targetDate >= asOf && e.created_at && new Date(e.created_at).getTime() > updatedAt) flow += flowOf(e);
+    }
+    return Math.round((anchor + flow) * 100) / 100;
+  }
+  const { rows } = await pool.query(
+    `SELECT COALESCE(SUM(
+       CASE
+         WHEN date > $2::date AND date <= $3::date THEN (CASE WHEN type = 'income' THEN amount ELSE -amount END)
+         WHEN date > $3::date AND date <= $2::date THEN -(CASE WHEN type = 'income' THEN amount ELSE -amount END)
+         WHEN date = $2::date AND $3::date >= $2::date AND created_at > $4::timestamptz
+           THEN (CASE WHEN type = 'income' THEN amount ELSE -amount END)
+         ELSE 0
+       END), 0) AS flow
+     FROM expenses WHERE account_id = $1`,
+    [account.id, asOf, targetDate, account.balance_updated_at || '1970-01-01']
+  );
+  return Math.round((anchor + parseFloat(rows[0].flow)) * 100) / 100;
+}
+
+async function getAccount(id) {
+  if (isLocal) return mem.accounts.find(a => a.id === id) || null;
+  const { rows } = await pool.query(
+    'SELECT id, name, balance_amount, balance_as_of::text AS balance_as_of, balance_updated_at FROM accounts WHERE id = $1',
+    [id]
+  );
+  return rows[0] || null;
+}
+
+app.get('/api/accounts/:id/balance', requireAuthOrSyncKey, async (req, res) => {
+  const account = await getAccount(parseInt(req.params.id));
+  if (!account) return res.status(404).json({ error: 'Account not found' });
+  const today = new Date().toISOString().slice(0, 10);
+  const dates = (req.query.dates || '').split(',').map(s => s.trim()).filter(s => /^\d{4}-\d{2}-\d{2}$/.test(s));
+  const at = {};
+  for (const d of dates) at[d] = await balanceAt(account, d);
+  res.json({
+    anchor_amount: account.balance_amount === null ? null : parseFloat(account.balance_amount),
+    anchor_as_of: account.balance_as_of ? String(account.balance_as_of).slice(0, 10) : null,
+    current: await balanceAt(account, today),
+    at,
+  });
+});
+
+app.put('/api/accounts/:id/balance', requireAuthOrSyncKey, async (req, res) => {
+  const id = parseInt(req.params.id);
+  const amount = parseFloat(req.body?.amount);
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(req.body?.as_of || '')
+    ? req.body.as_of
+    : new Date().toISOString().slice(0, 10);
+  if (isNaN(amount)) return res.status(400).json({ error: 'amount required' });
+  if (isLocal) {
+    const account = mem.accounts.find(a => a.id === id);
+    if (!account) return res.status(404).json({ error: 'Account not found' });
+    account.balance_amount = amount;
+    account.balance_as_of = asOf;
+    account.balance_updated_at = new Date().toISOString();
+    return res.json({ anchor_amount: amount, anchor_as_of: asOf, current: await balanceAt(account, asOf) });
+  }
+  const { rowCount } = await pool.query(
+    'UPDATE accounts SET balance_amount = $1, balance_as_of = $2, balance_updated_at = NOW() WHERE id = $3',
+    [amount, asOf, id]
+  );
+  if (rowCount === 0) return res.status(404).json({ error: 'Account not found' });
+  const account = await getAccount(id);
+  res.json({ anchor_amount: amount, anchor_as_of: asOf, current: await balanceAt(account, asOf) });
 });
 
 app.post('/api/accounts', requireAuth, async (req, res) => {
@@ -438,7 +529,7 @@ app.post('/api/expenses', requireAuth, async (req, res) => {
   if (!amount || !date || !account_id) return res.status(400).json({ error: 'Amount, date, and account_id required' });
   if (type === 'expense' && !category) return res.status(400).json({ error: 'Category required for expenses' });
   if (isLocal) {
-    const exp = { id: mem.nextExpId++, amount: parseFloat(amount), category: category || '', description: description?.trim() || '', date, type, account_id: parseInt(account_id) };
+    const exp = { id: mem.nextExpId++, amount: parseFloat(amount), category: category || '', description: description?.trim() || '', date, type, account_id: parseInt(account_id), created_at: new Date().toISOString() };
     mem.expenses.unshift(exp);
     return res.json(exp);
   }
@@ -507,7 +598,7 @@ app.post('/api/expenses/bulk', requireAuthOrSyncKey, async (req, res) => {
     };
     if (isLocal) {
       if (row.external_id && mem.expenses.some(x => x.external_id === row.external_id)) { skipped++; continue; }
-      mem.expenses.unshift({ id: mem.nextExpId++, ...row, account_id: aid });
+      mem.expenses.unshift({ id: mem.nextExpId++, ...row, account_id: aid, created_at: new Date().toISOString() });
       inserted++;
     } else {
       const { rowCount } = await pool.query(

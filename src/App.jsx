@@ -151,16 +151,32 @@ export default function App() {
     setPendingSplitView(null);
   }
 
-  function loadBalanceForAccount(accountId) {
-    const v = localStorage.getItem(`tally_balance_${accountId}`);
-    setBalance(v !== null ? parseFloat(v) : null);
+  // Balance is anchored server-side: an amount as of a date, adjusted by
+  // entry flow since that date. The daily bank sync re-anchors it to the
+  // real net balance; editing it here re-anchors manually as of today.
+  async function loadBalanceForAccount(accountId) {
+    try {
+      const res = await fetch(`/api/accounts/${accountId}/balance`, { headers: authHeaders(token) });
+      const data = await res.json();
+      setBalance(data.anchor_amount !== null && data.anchor_amount !== undefined ? data : null);
+    } catch {
+      setBalance(null);
+    }
   }
 
-  function handleBalanceChange(val) {
-    setBalance(val);
-    if (currentAccountId) {
-      if (val !== null) localStorage.setItem(`tally_balance_${currentAccountId}`, val);
-      else localStorage.removeItem(`tally_balance_${currentAccountId}`);
+  async function handleBalanceChange(val) {
+    if (!currentAccountId || val === null) return;
+    const asOf = new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD local
+    try {
+      const res = await fetch(`/api/accounts/${currentAccountId}/balance`, {
+        method: 'PUT',
+        headers: authHeaders(token),
+        body: JSON.stringify({ amount: val, as_of: asOf }),
+      });
+      const data = await res.json();
+      if (!data.error) setBalance({ ...data, current: data.current ?? val });
+    } catch (e) {
+      console.error(e);
     }
   }
 
@@ -241,7 +257,6 @@ export default function App() {
     const res = await fetch(`/api/accounts/${id}`, { method: 'DELETE', headers: authHeaders(token) });
     const data = await res.json();
     if (!data.error) {
-      localStorage.removeItem(`tally_balance_${id}`);
       setAccounts(prev => prev.filter(a => a.id !== id));
     }
   }
@@ -273,6 +288,7 @@ export default function App() {
     });
     const newExp = await res.json();
     setExpenses(prev => [newExp, ...prev]);
+    loadBalanceForAccount(currentAccountId);
     return newExp;
   }
 
@@ -289,6 +305,7 @@ export default function App() {
       return;
     }
     await fetch(`/api/expenses/${id}`, { method: 'DELETE', headers: authHeaders(token) });
+    loadBalanceForAccount(currentAccountId);
   }
 
   async function handleEdit(id, updates) {
@@ -310,6 +327,7 @@ export default function App() {
     });
     const updated = await res.json();
     setExpenses(prev => prev.map(e => e.id === id ? updated : e));
+    loadBalanceForAccount(currentAccountId);
     return updated;
   }
 

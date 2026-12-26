@@ -71,19 +71,19 @@ export default function ExpenseList({ expenses, categories, onDelete, onEdit, lo
   }
 
   const colorFor = (name) => categories.find(c => c.name === name)?.color || '#6B7280';
-  const totalSpent  = expenses.filter(e => e.type !== 'income').reduce((sum, e) => sum + Number(e.amount), 0);
-  const totalIncome = expenses.filter(e => e.type === 'income').reduce((sum, e) => sum + Number(e.amount), 0);
-  const currentBalance = balance !== null ? balance - totalSpent + totalIncome : null;
+  // balance = { anchor_amount, anchor_as_of, current } from the server:
+  // the anchor adjusted by all entry flow since the anchor date.
+  const currentBalance = balance !== null ? balance.current : null;
 
   function startEdit() {
-    setDraft(balance !== null ? String(balance) : '');
+    setDraft(currentBalance !== null ? String(currentBalance) : '');
     setEditing(true);
     setTimeout(() => inputRef.current?.focus(), 0);
   }
 
   function commitEdit() {
     const val = parseFloat(draft);
-    if (!isNaN(val) && val >= 0) onBalanceChange(val);
+    if (!isNaN(val)) onBalanceChange(val);
     setEditing(false);
   }
 
@@ -112,7 +112,6 @@ export default function ExpenseList({ expenses, categories, onDelete, onEdit, lo
               ref={inputRef}
               className="balance-input"
               type="number"
-              min="0"
               step="0.01"
               value={draft}
               onChange={e => setDraft(e.target.value)}
@@ -127,20 +126,14 @@ export default function ExpenseList({ expenses, categories, onDelete, onEdit, lo
               {currentBalance < 0 ? '-' : ''}${Math.abs(currentBalance).toFixed(2)}
             </span>
             <div className="balance-meta">
-              <span>Set&nbsp;${Number(balance).toFixed(2)}</span>
+              <span>Synced&nbsp;${Number(balance.anchor_amount).toFixed(2)}</span>
               <span className="expense-dot">·</span>
-              <span>Spent&nbsp;${totalSpent.toFixed(2)}</span>
-              {totalIncome > 0 && (
-                <>
-                  <span className="expense-dot">·</span>
-                  <span style={{ color: 'var(--green)' }}>+${totalIncome.toFixed(2)}</span>
-                </>
-              )}
+              <span>as of {formatDate(balance.anchor_as_of)}</span>
             </div>
           </div>
         ) : (
           <button className="balance-prompt" onClick={startEdit}>
-            Tap to set your bank balance
+            Tap to set your current balance
           </button>
         )}
       </div>
