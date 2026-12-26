@@ -869,7 +869,21 @@ app.get('/api/widget/summary', requireWidgetAuth, async (req, res) => {
 });
 
 // ── Serve frontend ─────────────────────────────────────────────
-app.use(express.static(join(__dirname, 'dist')));
-app.get('*', (req, res) => res.sendFile(join(__dirname, 'dist', 'index.html')));
+// HTML and the service worker must never be cached: a stale index.html
+// points at hashed bundles that no longer exist after a deploy, which
+// renders a blank page. Hashed assets are safe to cache forever.
+app.use(express.static(join(__dirname, 'dist'), {
+  setHeaders(res, filePath) {
+    if (/\/(assets)\//.test(filePath)) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else if (/\.(html|js|json|webmanifest)$/.test(filePath)) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  },
+}));
+app.get('*', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(join(__dirname, 'dist', 'index.html'));
+});
 
 app.listen(PORT, () => console.log(`Tally server on http://localhost:${PORT} (${isLocal ? 'local mode' : 'production'})`));

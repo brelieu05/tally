@@ -22,6 +22,11 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Take over immediately on deploy and drop stale precaches,
+        // otherwise a cached shell can point at deleted hashed bundles
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         // Cache the app shell (HTML/CSS/JS) so it loads instantly
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
         // API calls always go to the network — never serve stale data
