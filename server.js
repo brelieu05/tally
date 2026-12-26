@@ -161,15 +161,15 @@ app.post('/api/login', (req, res) => {
 });
 
 // ── Split bills (no auth) ──────────────────────────────────────
-app.get('/api/split', requireAuth, async (req, res) => {
+app.get('/api/split', requireAuthOrSyncKey, async (req, res) => {
   if (isLocal) {
     const bills = Object.entries(mem.splitBills)
-      .map(([id, { data, created_at }]) => ({ id, data, created_at }))
+      .map(([id, { data, created_at, version }]) => ({ id, data, created_at, version }))
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
     return res.json(bills);
   }
   const { rows } = await pool.query(
-    'SELECT id, data, created_at FROM split_bills ORDER BY created_at DESC'
+    'SELECT id, data, created_at, version FROM split_bills ORDER BY created_at DESC'
   );
   res.json(rows);
 });
