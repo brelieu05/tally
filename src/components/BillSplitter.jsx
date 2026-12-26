@@ -61,6 +61,44 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   const [copied, setCopied]         = useState(false);
   const [sharing, setSharing]       = useState(false);
   const [loadError, setLoadError]   = useState(false);
+  // Sync state: server version we last saw + JSON of last saved payload,
+  // so polling never clobbers unsaved local edits and saves don't echo.
+  const versionRef   = useRef(null);
+  const lastSavedRef = useRef(null);
+
+  function buildPayload() {
+    return { billName, people, items, tax, taxMode, tip, tipMode, discount, discountMode, paidBy, venmo, zelle, paidStatus, splitCategory, splitExpenseId };
+  }
+
+  function applyServerData(data) {
+    setBillName(data.billName ?? '');
+    setPeople(data.people   ?? []);
+    setItems(data.items     ?? []);
+    setTax(data.tax         ?? '7.25');
+    setTaxMode(data.taxMode ?? '%');
+    setTip(data.tip                   ?? '');
+    setTipMode(data.tipMode           ?? '%');
+    setDiscount(data.discount         ?? '');
+    setDiscountMode(data.discountMode ?? '%');
+    if ((parseFloat(data.tax) || 0) > 0 || (parseFloat(data.tip) || 0) > 0) setShowTaxTip(true);
+    if (parseFloat(data.discount) > 0) setShowDiscount(true);
+    setPaidBy(data.paidBy ?? '');
+    setVenmo(data.venmo   ?? '');
+    setZelle(data.zelle   ?? '');
+    setPaidStatus(data.paidStatus ?? {});
+    setSplitCategory(data.splitCategory ?? '');
+    setSplitExpenseId(data.splitExpenseId ?? null);
+    versionRef.current = data.version ?? null;
+    const { version, ...rest } = data;
+    lastSavedRef.current = JSON.stringify({
+      billName: rest.billName ?? '', people: rest.people ?? [], items: rest.items ?? [],
+      tax: rest.tax ?? '7.25', taxMode: rest.taxMode ?? '%', tip: rest.tip ?? '',
+      tipMode: rest.tipMode ?? '%', discount: rest.discount ?? '', discountMode: rest.discountMode ?? '%',
+      paidBy: rest.paidBy ?? '', venmo: rest.venmo ?? '', zelle: rest.zelle ?? '',
+      paidStatus: rest.paidStatus ?? {}, splitCategory: rest.splitCategory ?? '',
+      splitExpenseId: rest.splitExpenseId ?? null,
+    });
+  }
 
   // ── Receipt scanner ───────────────────────────────────────────
   const [scannerOpen, setScannerOpen]   = useState(false);
@@ -96,23 +134,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     fetch(`/api/split/${id}`)
       .then(r => r.ok ? r.json() : Promise.reject())
       .then(data => {
-        setBillName(data.billName ?? '');
-        setPeople(data.people   ?? []);
-        setItems(data.items     ?? []);
-        setTax(data.tax         ?? '7.25');
-        setTaxMode(data.taxMode ?? '%');
-        setTip(data.tip                   ?? '');
-        setTipMode(data.tipMode           ?? '%');
-        setDiscount(data.discount         ?? '');
-        setDiscountMode(data.discountMode ?? '%');
-        const loadedTax = parseFloat(data.tax) || 0;
-        const loadedTip = parseFloat(data.tip) || 0;
-        if (loadedTax > 0 || loadedTip > 0) setShowTaxTip(true);
-        if (parseFloat(data.discount) > 0) setShowDiscount(true);
-        setPaidBy(data.paidBy ?? '');
-        setVenmo(data.venmo   ?? '');
-        setZelle(data.zelle   ?? '');
-        setPaidStatus(data.paidStatus ?? {});
+        applyServerData(data);
         onBillLoaded?.();
       })
       .catch(() => setLoadError(true));
@@ -299,25 +321,20 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   }
 
   // ── Poll for updates when bill is shared ─────────────────────
+  // Applies server state only when it's newer AND there are no unsaved
+  // local edits, so a poll can never clobber what you're typing.
+  const payloadRef = useRef(null);
+  payloadRef.current = buildPayload();
   useEffect(() => {
     if (!shareId) return;
     const interval = setInterval(() => {
       fetch(`/api/split/${shareId}`)
         .then(r => r.ok ? r.json() : Promise.reject())
         .then(data => {
-          setBillName(data.billName ?? '');
-          setPeople(data.people   ?? []);
-          setItems(data.items     ?? []);
-          setTax(data.tax         ?? '7.25');
-          setTaxMode(data.taxMode ?? '%');
-          setTip(data.tip                   ?? '');
-          setTipMode(data.tipMode           ?? '%');
-          setDiscount(data.discount         ?? '');
-          setDiscountMode(data.discountMode ?? '%');
-          setPaidBy(data.paidBy ?? '');
-          setVenmo(data.venmo   ?? '');
-          setZelle(data.zelle   ?? '');
-          setPaidStatus(data.paidStatus ?? {});
+          const hasUnsavedEdits = JSON.stringify(payloadRef.current) !== lastSavedRef.current;
+          if ((data.version ?? 0) > (versionRef.current ?? 0) && !hasUnsavedEdits) {
+            applyServerData(data);
+          }
         })
         .catch(() => {});
     }, 10000);
@@ -327,31 +344,51 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   // ── Auto-save when share link exists ──────────────────────────
   useEffect(() => {
     if (!shareId) return;
-    const payload = { billName, people, items, tax, taxMode, tip, tipMode, discount, discountMode, paidBy, venmo, zelle, paidStatus };
-    const timer = setTimeout(() => {
-      fetch(`/api/split/${shareId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+    const payload = buildPayload();
+    const payloadJson = JSON.stringify(payload);
+    if (payloadJson === lastSavedRef.current) return; // nothing new (incl. poll echoes)
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/split/${shareId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...payload, baseVersion: versionRef.current ?? undefined }),
+        });
+        const data = await res.json();
+        if (res.status === 409) {
+          // Someone else saved first — take their version rather than
+          // silently overwriting it.
+          applyServerData({ ...data.data, version: data.version });
+        } else if (res.ok) {
+          versionRef.current = data.version;
+          lastSavedRef.current = payloadJson;
+        }
+      } catch {}
     }, 800);
     return () => clearTimeout(timer);
-  }, [shareId, billName, people, items, tax, taxMode, tip, tipMode, discount, discountMode, paidBy, venmo, zelle, paidStatus]);
+  }, [shareId, billName, people, items, tax, taxMode, tip, tipMode, discount, discountMode, paidBy, venmo, zelle, paidStatus, splitCategory, splitExpenseId]);
 
   // ── Share ─────────────────────────────────────────────────────
   async function copyShareLink() {
     setSharing(true);
     try {
-      const payload = { billName, people, items, tax, taxMode, tip, tipMode, discount, discountMode, paidBy, venmo, zelle, paidStatus };
+      const payload = buildPayload();
       let id = shareId;
       if (id) {
-        // Update existing record
         const res = await fetch(`/api/split/${id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ ...payload, baseVersion: versionRef.current ?? undefined }),
         });
-        if (!res.ok) id = null; // fallback to new if not found
+        const data = await res.json();
+        if (res.ok) {
+          versionRef.current = data.version;
+          lastSavedRef.current = JSON.stringify(payload);
+        } else if (res.status === 409) {
+          applyServerData({ ...data.data, version: data.version });
+        } else {
+          id = null; // fallback to new if not found
+        }
       }
       if (!id) {
         const res = await fetch('/api/split', {
@@ -361,39 +398,12 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
         });
         const data = await res.json();
         id = data.id;
+        versionRef.current = data.version;
+        lastSavedRef.current = JSON.stringify(payload);
         setShareId(id);
         window.history.replaceState(null, '', `/split/${id}`);
       }
       const url = `${window.location.origin}/split/${id}`;
-      // Add or update expense for Brendan's share if he paid
-      if (paidBy === MY_NAME && grandTotal > 0 && accountId && token) {
-        const myTotal = personTotals.find(p => p.name === MY_NAME)?.total ?? grandTotal;
-        const expPayload = {
-          amount: parseFloat(myTotal.toFixed(2)),
-          category: splitCategory,
-          description: billName || 'Split bill',
-          date: new Date().toISOString().slice(0, 10),
-          type: 'expense',
-          account_id: accountId,
-        };
-        if (splitExpenseId) {
-          const res = await fetch(`/api/expenses/${splitExpenseId}`, {
-            method: 'PUT',
-            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify(expPayload),
-          });
-          const updated = await res.json();
-          if (!updated.error) onExpenseAdded?.(updated);
-        } else {
-          const res = await fetch('/api/expenses', {
-            method: 'POST',
-            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify(expPayload),
-          });
-          const newExp = await res.json();
-          if (!newExp.error) { setSplitExpenseId(newExp.id); onExpenseAdded?.(newExp); }
-        }
-      }
       onDirtyChange?.(false);
       let copyOk = false;
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -443,10 +453,13 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     : 0;
   const grandTotal   = discounted + taxAmt + tipAmt;
 
-  const personTotals = people.map(person => {
+  // Unassigned items split among everyone — they never silently vanish
+  // from the shares while still counting toward the total.
+  const personTotalsRaw = people.map(person => {
     const personSub = items.reduce((s, item) => {
-      if (!item.assignedTo.includes(person) || item.assignedTo.length === 0) return s;
-      return s + item.price / item.assignedTo.length;
+      const assignees = item.assignedTo.length > 0 ? item.assignedTo : people;
+      if (!assignees.includes(person)) return s;
+      return s + item.price / assignees.length;
     }, 0);
     const share           = subtotal > 0 ? personSub / subtotal : 0;
     const personDiscount  = share * discountAmt;
@@ -463,8 +476,57 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     };
   });
 
+  // Round shares to exact cents (largest remainder) so they always sum
+  // to the grand total — no penny drift between what people Venmo.
+  const personTotals = (() => {
+    const totalCents = Math.round(grandTotal * 100);
+    const floors = personTotalsRaw.map(p => Math.floor(p.total * 100));
+    let remainder = totalCents - floors.reduce((s, c) => s + c, 0);
+    const byFraction = personTotalsRaw
+      .map((p, i) => ({ i, frac: p.total * 100 - floors[i] }))
+      .sort((a, b) => b.frac - a.frac);
+    const cents = [...floors];
+    for (const { i } of byFraction) {
+      if (remainder <= 0) break;
+      cents[i] += 1;
+      remainder -= 1;
+    }
+    return personTotalsRaw.map((p, i) => ({ ...p, total: cents[i] / 100 }));
+  });
+
   const showSummary = people.length > 0 && subtotal > 0;
   const hasContent  = items.length > 0 || people.length > 0;
+
+  // Explicit, once-only: add Brendan's share as a tally expense. Only
+  // needed when he fronted cash — a card charge already arrives via
+  // auto-sync and reimbursements net it down to his share.
+  const [addingShare, setAddingShare] = useState(false);
+  async function addMyShareToTally() {
+    const myTotal = personTotals.find(p => p.name === MY_NAME)?.total;
+    if (!myTotal || !accountId || !token || splitExpenseId) return;
+    setAddingShare(true);
+    try {
+      const res = await fetch('/api/expenses', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: myTotal,
+          category: splitCategory || 'Food',
+          description: billName || 'Split bill',
+          date: new Date().toLocaleDateString('en-CA'),
+          type: 'expense',
+          account_id: accountId,
+        }),
+      });
+      const newExp = await res.json();
+      if (!newExp.error) {
+        setSplitExpenseId(newExp.id);
+        onExpenseAdded?.(newExp);
+      }
+    } finally {
+      setAddingShare(false);
+    }
+  }
 
   const shareBtn = (
     <button
@@ -772,6 +834,13 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
               </div>
               {people.length > 0 && (
                 <div className="split-assign-row">
+                  <button
+                    className={`split-assign-chip ${item.assignedTo.length === 0 ? 'assigned' : ''}`}
+                    onClick={() => setItems(prev => prev.map(i => i.id === item.id ? { ...i, assignedTo: [] } : i))}
+                    title="Split among everyone"
+                  >
+                    Everyone
+                  </button>
                   {people.map(p => (
                     <button
                       key={p}
@@ -935,6 +1004,25 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
                 </button>
               ))}
             </div>
+            {paidBy === MY_NAME && grandTotal > 0 && accountId && token && (
+              <div>
+                <button
+                  className="split-add-share-btn"
+                  onClick={addMyShareToTally}
+                  disabled={!!splitExpenseId || addingShare}
+                >
+                  {splitExpenseId
+                    ? '✓ Your share is in tally'
+                    : `Add my share ($${(personTotals.find(p => p.name === MY_NAME)?.total ?? 0).toFixed(2)}) to tally`}
+                </button>
+                {!splitExpenseId && (
+                  <div className="split-add-share-note">
+                    Skip if you paid by card — auto-sync already has the charge,
+                    and reimbursements will net it down to your share.
+                  </div>
+                )}
+              </div>
+            )}
             {paidBy === MY_NAME && categories.length > 0 && (
               <div className="category-scroll" style={{ marginTop: 4 }}>
                 {categories.map(cat => (
@@ -1018,14 +1106,14 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
                       <span style={{ color: 'var(--text-muted)' }}>no items assigned</span>
                     )}
                   </div>
-                  {isPayer && (venmo || zelle) && (
+                  {paidBy && !isPayer && !hasPaid && (venmo || zelle) && (
                     <div className="split-pay-links">
                       {venmo && (
                         <a
                           className="split-pay-btn split-pay-venmo"
-                          href={`venmo://paycharge?txn=pay&recipients=${venmo.replace(/^@/, '')}&note=${encodeURIComponent(billName || 'Split bill')}`}
+                          href={`venmo://paycharge?txn=pay&recipients=${venmo.replace(/^@/, '')}&amount=${p.total.toFixed(2)}&note=${encodeURIComponent(billName || 'Split bill')}`}
                         >
-                          Venmo {venmo.startsWith('@') ? venmo : `@${venmo}`}
+                          Pay ${p.total.toFixed(2)} on Venmo
                         </a>
                       )}
                       {zelle && (

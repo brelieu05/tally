@@ -84,6 +84,8 @@ async function initDb() {
     ALTER TABLE accounts ADD COLUMN IF NOT EXISTS balance_amount     NUMERIC(12,2);
     ALTER TABLE accounts ADD COLUMN IF NOT EXISTS balance_as_of      DATE;
     ALTER TABLE accounts ADD COLUMN IF NOT EXISTS balance_updated_at TIMESTAMPTZ;
+    ALTER TABLE split_bills ADD COLUMN IF NOT EXISTS version    INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE split_bills ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
     CREATE UNIQUE INDEX IF NOT EXISTS expenses_external_id_key
       ON expenses (external_id) WHERE external_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS loans (
@@ -172,38 +174,61 @@ app.get('/api/split', requireAuth, async (req, res) => {
   res.json(rows);
 });
 
+function newSplitId() {
+  // 10 chars from a 36-symbol alphabet (~3.6e15) — not enumerable.
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = new Uint8Array(10);
+  globalThis.crypto.getRandomValues(bytes);
+  return [...bytes].map(b => alphabet[b % 36]).join('');
+}
+
 app.post('/api/split', async (req, res) => {
   const data = req.body;
   if (!data || typeof data !== 'object') return res.status(400).json({ error: 'Invalid data' });
 
   if (isLocal) {
     let id;
-    do { id = Math.random().toString(36).slice(2, 8); } while (mem.splitBills[id]);
-    mem.splitBills[id] = { data, created_at: new Date().toISOString() };
-    return res.json({ id });
+    do { id = newSplitId(); } while (mem.splitBills[id]);
+    mem.splitBills[id] = { data, created_at: new Date().toISOString(), version: 1 };
+    return res.json({ id, version: 1 });
   }
 
   let id, exists;
   do {
-    id = Math.random().toString(36).slice(2, 8);
+    id = newSplitId();
     const { rows } = await pool.query('SELECT id FROM split_bills WHERE id = $1', [id]);
     exists = rows.length > 0;
   } while (exists);
   await pool.query('INSERT INTO split_bills (id, data) VALUES ($1, $2)', [id, JSON.stringify(data)]);
-  res.json({ id });
+  res.json({ id, version: 1 });
 });
 
+// Optimistic concurrency: clients send baseVersion (the version they last
+// saw). If someone else saved in between, the write is rejected with 409
+// and the current state, instead of silently clobbering their edits.
 app.put('/api/split/:id', async (req, res) => {
-  const data = req.body;
+  const { baseVersion, ...data } = req.body || {};
   if (!data || typeof data !== 'object') return res.status(400).json({ error: 'Invalid data' });
   if (isLocal) {
-    if (!mem.splitBills[req.params.id]) return res.status(404).json({ error: 'Not found' });
-    mem.splitBills[req.params.id].data = data;
-    return res.json({ id: req.params.id });
+    const entry = mem.splitBills[req.params.id];
+    if (!entry) return res.status(404).json({ error: 'Not found' });
+    if (baseVersion !== undefined && baseVersion !== entry.version) {
+      return res.status(409).json({ error: 'Version conflict', version: entry.version, data: entry.data });
+    }
+    entry.data = data;
+    entry.version += 1;
+    return res.json({ id: req.params.id, version: entry.version });
   }
-  const { rowCount } = await pool.query('UPDATE split_bills SET data = $1 WHERE id = $2', [JSON.stringify(data), req.params.id]);
-  if (rowCount === 0) return res.status(404).json({ error: 'Not found' });
-  res.json({ id: req.params.id });
+  const { rows } = await pool.query('SELECT data, version FROM split_bills WHERE id = $1', [req.params.id]);
+  if (rows.length === 0) return res.status(404).json({ error: 'Not found' });
+  if (baseVersion !== undefined && baseVersion !== rows[0].version) {
+    return res.status(409).json({ error: 'Version conflict', version: rows[0].version, data: rows[0].data });
+  }
+  const { rows: updated } = await pool.query(
+    'UPDATE split_bills SET data = $1, version = version + 1, updated_at = NOW() WHERE id = $2 RETURNING version',
+    [JSON.stringify(data), req.params.id]
+  );
+  res.json({ id: req.params.id, version: updated[0].version });
 });
 
 app.delete('/api/split/:id', requireAuth, async (req, res) => {
@@ -219,11 +244,11 @@ app.get('/api/split/:id', async (req, res) => {
   if (isLocal) {
     const entry = mem.splitBills[req.params.id];
     if (!entry) return res.status(404).json({ error: 'Not found' });
-    return res.json(entry.data);
+    return res.json({ ...entry.data, version: entry.version });
   }
-  const { rows } = await pool.query('SELECT data FROM split_bills WHERE id = $1', [req.params.id]);
+  const { rows } = await pool.query('SELECT data, version FROM split_bills WHERE id = $1', [req.params.id]);
   if (rows.length === 0) return res.status(404).json({ error: 'Not found' });
-  res.json(rows[0].data);
+  res.json({ ...rows[0].data, version: rows[0].version });
 });
 
 // ── Receipt Scanning ───────────────────────────────────────────

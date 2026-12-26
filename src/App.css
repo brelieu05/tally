@@ -1178,6 +1178,32 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 }
 .split-pay-zelle:hover { background: #ede9fe; }
 
+.split-add-share-btn {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  border: 1.5px solid var(--orange-border);
+  background: var(--orange-light);
+  color: var(--orange-hover);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.split-add-share-btn:hover:not(:disabled) { border-color: var(--orange); }
+.split-add-share-btn:disabled {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-muted);
+  cursor: default;
+}
+.split-add-share-note {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
 /* ── Zelle picker sheet ──────────────────────────── */
 .zelle-picker-sheet { max-width: 360px; }
 .zelle-picker-recipient {
