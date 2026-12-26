@@ -99,9 +99,12 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   }
 
   function applyServerData(data) {
+    // Normalize item prices to numbers — a string price crashes rendering
+    const items = (data.items ?? []).map(it => ({ ...it, price: parseFloat(it.price) || 0, assignedTo: it.assignedTo ?? [] }));
+    data = { ...data, items };
     setBillName(data.billName ?? '');
     setPeople(data.people   ?? []);
-    setItems(data.items     ?? []);
+    setItems(items);
     setTax(data.tax         ?? '7.25');
     setTaxMode(data.taxMode ?? '%');
     setTip(data.tip                   ?? '');
