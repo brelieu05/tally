@@ -17,6 +17,7 @@ const APP_PASSWORD = process.env.APP_PASSWORD || 'password';
 const isLocal = !process.env.DATABASE_URL;
 
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || null;
+const SYNC_API_KEY = process.env.SYNC_API_KEY || null;
 
 app.use(express.json({ limit: '10mb' }));
 
@@ -78,6 +79,9 @@ async function initDb() {
     );
     ALTER TABLE expenses ADD COLUMN IF NOT EXISTS type       TEXT    NOT NULL DEFAULT 'expense';
     ALTER TABLE expenses ADD COLUMN IF NOT EXISTS account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE;
+    ALTER TABLE expenses ADD COLUMN IF NOT EXISTS external_id TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS expenses_external_id_key
+      ON expenses (external_id) WHERE external_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS loans (
       id               SERIAL PRIMARY KEY,
       name             TEXT NOT NULL,
@@ -469,6 +473,53 @@ app.delete('/api/expenses/:id', requireAuth, async (req, res) => {
   }
   await pool.query('DELETE FROM expenses WHERE id = $1', [req.params.id]);
   res.json({ success: true });
+});
+
+
+// ── Bulk expense ingest (auto-sync) ────────────────────────────
+// Accepts { account_id, expenses: [{ amount, category, description, date, type?, external_id }] }.
+// Rows whose external_id already exists are skipped, so re-running a sync
+// never creates duplicates. Returns { inserted, skipped }.
+function requireAuthOrSyncKey(req, res, next) {
+  const header = req.headers['authorization'];
+  if (SYNC_API_KEY && header === `Bearer ${SYNC_API_KEY}`) return next();
+  return requireAuth(req, res, next);
+}
+
+app.post('/api/expenses/bulk', requireAuthOrSyncKey, async (req, res) => {
+  const { account_id, expenses } = req.body || {};
+  if (!account_id || !Array.isArray(expenses)) {
+    return res.status(400).json({ error: 'account_id and expenses array required' });
+  }
+  const aid = parseInt(account_id);
+  let inserted = 0, skipped = 0;
+
+  for (const e of expenses) {
+    const amount = parseFloat(e.amount);
+    if (!amount || !e.date) { skipped++; continue; }
+    const row = {
+      amount,
+      category: e.category || 'Other',
+      description: (e.description || '').trim(),
+      date: e.date,
+      type: e.type || 'expense',
+      external_id: e.external_id || null,
+    };
+    if (isLocal) {
+      if (row.external_id && mem.expenses.some(x => x.external_id === row.external_id)) { skipped++; continue; }
+      mem.expenses.unshift({ id: mem.nextExpId++, ...row, account_id: aid });
+      inserted++;
+    } else {
+      const { rowCount } = await pool.query(
+        `INSERT INTO expenses (amount, category, description, date, type, account_id, external_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (external_id) WHERE external_id IS NOT NULL DO NOTHING`,
+        [row.amount, row.category, row.description, row.date, row.type, aid, row.external_id]
+      );
+      if (rowCount > 0) inserted++; else skipped++;
+    }
+  }
+  res.json({ inserted, skipped });
 });
 
 // ── Weekly breakdown ───────────────────────────────────────────
