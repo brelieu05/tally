@@ -113,33 +113,82 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
 
   // Receipt scanning happens in Muse chat (the old OpenRouter scanner
   // is broken and costs money to fix). iOS has no deep link to open
-  // Muse with a prefilled message, so use the share sheet: pick or
-  // take the receipt photo, then share photo + premade message to
-  // the Muse app in one step.
-  async function shareReceiptToClaude(e) {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
+  // Muse with a prefilled message, so use the share sheet. Safari
+  // rejects navigator.share called straight from a file-picker change
+  // event (the picker breaks the user-gesture chain), so picking a
+  // photo opens a sheet and the share happens on a fresh tap.
+  const [pendingShare, setPendingShare] = useState(null); // { file, previewUrl, text }
+  const [shareMsg, setShareMsg] = useState('');
+
+  function receiptMessage() {
     const others = people.filter(p => p && p !== MY_NAME);
-    const text = 'Split this receipt for me'
+    return 'Split this receipt for me'
       + (billName ? ` (${billName})` : '')
       + (others.length ? ` between me, ${others.join(', ')}` : '')
       + '. Each dish is one person unless I say otherwise.';
+  }
+
+  async function onReceiptPicked(e) {
+    const picked = e.target.files[0];
+    e.target.value = '';
+    if (!picked) return;
+    setShareMsg('');
+    // Safari often refuses to share HEIC camera photos as files, which
+    // silently drops the image and shares text only. Convert to JPEG
+    // first so photo + message travel together.
+    let file = picked;
+    try {
+      const processed = await preprocessImage(picked);
+      const bytes = Uint8Array.from(atob(processed.base64), c => c.charCodeAt(0));
+      file = new File([bytes], 'receipt.jpg', { type: 'image/jpeg' });
+    } catch (_) { /* fall back to the original file */ }
+    setPendingShare({ file, previewUrl: URL.createObjectURL(file), text: receiptMessage() });
+  }
+
+  async function doShareReceipt() {
+    if (!pendingShare) return;
+    const { file, text } = pendingShare;
     try {
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({ files: [file], text });
       } else if (navigator.share) {
         await navigator.share({ text });
       } else {
-        await navigator.clipboard.writeText(text);
-        alert('Message copied — paste it in Muse and attach the receipt photo.');
+        throw new Error('share unavailable');
       }
+      closePendingShare();
     } catch (err) {
-      if (err && err.name !== 'AbortError') {
-        try { await navigator.clipboard.writeText(text); } catch {}
-        alert('Message copied — paste it in Muse and attach the receipt photo.');
-      }
+      if (err && err.name === 'AbortError') return; // user dismissed sheet
+      setShareMsg('Sharing failed here — use Copy message, then paste it in Muse with the photo.');
     }
+  }
+
+  async function copyReceiptMessage() {
+    if (!pendingShare) return;
+    const { text } = pendingShare;
+    let ok = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(text); ok = true; } catch (_) {}
+    }
+    if (!ok) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try { ok = document.execCommand('copy'); } catch (_) {}
+      document.body.removeChild(ta);
+    }
+    setShareMsg(ok
+      ? 'Copied — paste it in Muse and attach the receipt photo.'
+      : 'Copy failed — long-press the message above to copy it manually.');
+  }
+
+  function closePendingShare() {
+    if (pendingShare) URL.revokeObjectURL(pendingShare.previewUrl);
+    setPendingShare(null);
+    setShareMsg('');
   }
 
   useEffect(() => {
@@ -760,6 +809,26 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
         </div>
       </div>
 
+      {/* ── Send receipt to Muse ─────────────────────────────── */}
+      {pendingShare && (
+        <div className="modal-overlay" onClick={closePendingShare}>
+          <div className="modal-sheet" onClick={e => e.stopPropagation()}>
+            <span className="modal-title">Send receipt to Muse</span>
+            <img
+              src={pendingShare.previewUrl}
+              alt="Receipt"
+              style={{ width: '100%', maxHeight: 260, objectFit: 'contain', borderRadius: 8, margin: '12px 0' }}
+            />
+            <p style={{ margin: '0 0 12px', color: 'var(--text-muted)', fontSize: 14 }}>{pendingShare.text}</p>
+            {shareMsg && <p style={{ margin: '0 0 12px', fontSize: 14 }}>{shareMsg}</p>}
+            <div className="contact-save-actions">
+              <button className="contact-save-cancel" onClick={copyReceiptMessage}>Copy message</button>
+              <button className="contact-save-confirm" onClick={doShareReceipt}>Share to Muse</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── Zelle bank picker ────────────────────────────────── */}
       {zellePickerOpen && (
         <div className="modal-overlay" onClick={() => setZellePickerOpen(false)}>
@@ -894,7 +963,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
             type="file"
             accept="image/*"
             style={{ display: 'none' }}
-            onChange={shareReceiptToClaude}
+            onChange={onReceiptPicked}
           />
         </div>
         <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
