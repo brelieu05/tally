@@ -628,15 +628,14 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     try {
       const id = await ensureShareId();
       const url = `${window.location.origin}/split/${id}`;
-      const lines = personTotals.map(p => {
-        if (p.name === paidBy) return `${p.name} paid — share $${p.total.toFixed(2)}`;
-        return `${p.name} owes $${p.total.toFixed(2)}${paidStatus[p.name] ? ' (paid ✓)' : ''}`;
-      });
-      const payTo = [venmo && `Venmo ${venmo}`, zelle && `Zelle ${zelle}`].filter(Boolean).join(' · ');
+      const lines = personTotals.map(p =>
+        `${p.name} $${p.total.toFixed(2)}${p.name === paidBy ? ' (paid)' : paidStatus[p.name] ? ' ✓' : ''}`);
+      const payLines = [zelle && `Zelle ${zelle}`, venmo && `Venmo ${venmo}`].filter(Boolean);
       const message = [
-        `${billName || 'Split bill'} — $${grandTotal.toFixed(2)} total`,
+        `${billName || 'Split bill'} · $${grandTotal.toFixed(2)}`,
+        '',
         ...lines,
-        ...(payTo ? [`Pay ${paidBy || 'me'}: ${payTo}`] : []),
+        ...(payLines.length ? ['', ...payLines] : []),
         '',
         url,
       ].join('\n');
