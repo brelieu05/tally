@@ -12,7 +12,23 @@
     <title>tally</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <p style="padding:24px;font-family:system-ui,sans-serif;color:#8A8278">Loading tally…</p>
+    </div>
+    <script>
+      // If the app bundle fails to load or crashes before React mounts,
+      // show why instead of a blank page.
+      window.addEventListener('error', function (e) {
+        var root = document.getElementById('root');
+        if (root && root.children.length <= 1 && !window.__tallyMounted) {
+          root.innerHTML = '<div style="padding:24px;font-family:system-ui,sans-serif;color:#2D2A26">' +
+            '<h2 style="margin:0 0 8px">tally failed to load</h2>' +
+            '<p style="color:#8A8278">Screenshot this and send it to Brendan/Muse.</p>' +
+            '<pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;background:#fff;border:1px solid #E8E0D4;border-radius:8px;padding:12px">' +
+            String((e.error && e.error.stack) || e.message || e.type) + '</pre></div>';
+        }
+      });
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
