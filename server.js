@@ -16,7 +16,6 @@ const APP_PASSWORD = process.env.APP_PASSWORD || 'password';
 
 const isLocal = !process.env.DATABASE_URL;
 
-const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || null;
 const SYNC_API_KEY = process.env.SYNC_API_KEY || null;
 const WIDGET_API_KEY = process.env.WIDGET_API_KEY || null;
 
@@ -40,6 +39,7 @@ const mem = {
   ],
   expenses:      [],
   splitBills:    {},
+  contacts:      [],
   nextAccountId: 2,
   nextCatId:     8,
   nextExpId:     1,
@@ -105,6 +105,13 @@ async function initDb() {
       id         TEXT PRIMARY KEY,
       data       JSONB NOT NULL,
       created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS contacts (
+      name       TEXT PRIMARY KEY,
+      venmo      TEXT NOT NULL DEFAULT '',
+      zelle      TEXT NOT NULL DEFAULT '',
+      phone      TEXT NOT NULL DEFAULT '',
+      updated_at TIMESTAMPTZ DEFAULT NOW()
     );
     CREATE TABLE IF NOT EXISTS budgets (
       id         SERIAL PRIMARY KEY,
@@ -251,50 +258,43 @@ app.get('/api/split/:id', async (req, res) => {
   res.json({ ...rows[0].data, version: rows[0].version });
 });
 
-// ── Receipt Scanning ───────────────────────────────────────────
-app.post('/api/scan-receipt', async (req, res) => {
-  if (!OPENROUTER_API_KEY) {
-    return res.status(503).json({ error: 'Receipt scanning not configured. Add OPENROUTER_API_KEY to .env (get a free key at openrouter.ai)' });
+// ── Saved contacts (split people: Venmo/Zelle/phone) ──────────
+// Server-side so they survive clearing site data and exist on every
+// device. The client keeps a localStorage cache and migrates any
+// local-only contacts up on first load.
+app.get('/api/contacts', requireAuth, async (req, res) => {
+  if (isLocal) return res.json([...mem.contacts].sort((a, b) => a.name.localeCompare(b.name)));
+  const { rows } = await pool.query('SELECT name, venmo, zelle, phone FROM contacts ORDER BY name');
+  res.json(rows);
+});
+
+app.put('/api/contacts', requireAuth, async (req, res) => {
+  const { name, venmo, zelle, phone } = req.body || {};
+  if (!name?.trim()) return res.status(400).json({ error: 'name required' });
+  const contact = {
+    name: name.trim(),
+    venmo: (venmo || '').trim(),
+    zelle: (zelle || '').trim(),
+    phone: (phone || '').trim(),
+  };
+  if (isLocal) {
+    mem.contacts = [...mem.contacts.filter(c => c.name !== contact.name), contact];
+    return res.json(contact);
   }
-  const { imageBase64, mimeType } = req.body;
-  if (!imageBase64 || !mimeType) return res.status(400).json({ error: 'Missing image data' });
+  const { rows } = await pool.query(
+    `INSERT INTO contacts (name, venmo, zelle, phone) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (name) DO UPDATE SET venmo = $2, zelle = $3, phone = $4, updated_at = NOW()
+     RETURNING name, venmo, zelle, phone`,
+    [contact.name, contact.venmo, contact.zelle, contact.phone]
+  );
+  res.json(rows[0]);
+});
 
-  const safeMime = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(mimeType)
-    ? mimeType : 'image/jpeg';
-
-  const prompt = `Extract all purchased line items from this receipt. Return ONLY a valid JSON object with no markdown, no code fences, and no extra text. Use this exact structure:
-{"billName":"restaurant or store name if visible, else empty string","items":[{"name":"item name","price":0.00}],"tax":"tax dollar amount as string or empty string","taxMode":"$","tip":"tip dollar amount as string or empty string","tipMode":"$"}
-Rules: items array must contain every individual purchased item with its price. Do NOT include subtotal, tax, tip, or grand total rows as items. Prices must be plain numbers (e.g. 12.99 not "$12.99").`;
-
-  try {
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'nvidia/nemotron-nano-12b-v2-vl:free',
-        messages: [{
-          role: 'user',
-          content: [
-            { type: 'image_url', image_url: { url: `data:${safeMime};base64,${imageBase64}` } },
-            { type: 'text', text: prompt },
-          ],
-        }],
-      }),
-    });
-
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error?.message || JSON.stringify(data));
-
-    const text = data.choices[0].message.content.trim();
-    const cleaned = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-    const parsed = JSON.parse(cleaned);
-    res.json(parsed);
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to parse receipt: ' + err.message });
-  }
+app.delete('/api/contacts/:name', requireAuth, async (req, res) => {
+  const name = decodeURIComponent(req.params.name);
+  if (isLocal) { mem.contacts = mem.contacts.filter(c => c.name !== name); return res.json({ success: true }); }
+  await pool.query('DELETE FROM contacts WHERE name = $1', [name]);
+  res.json({ success: true });
 });
 
 // ── Loans ──────────────────────────────────────────────────────

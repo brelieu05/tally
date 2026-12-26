@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faPlus, faScissors, faLink, faCheck, faCamera, faXmark, faReceipt, faUpload, faMessage } from '@fortawesome/free-solid-svg-icons';
+import { faPlus, faScissors, faLink, faCheck, faCamera, faMessage } from '@fortawesome/free-solid-svg-icons';
 import { faTrashCan } from '@fortawesome/free-regular-svg-icons';
 
 const TIP_PRESETS = [15, 18, 20];
@@ -42,6 +42,33 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     catch { return []; }
   });
   const [savingContact, setSavingContact] = useState(null); // name of person whose save form is open
+
+  // Contacts live on the server (survive clearing site data, exist on
+  // every device); localStorage is just a cache. Local-only contacts
+  // from before server storage get migrated up on first load.
+  useEffect(() => {
+    if (!token) return;
+    (async () => {
+      try {
+        const res = await fetch('/api/contacts', { headers: { Authorization: `Bearer ${token}` } });
+        if (!res.ok) return;
+        const serverContacts = await res.json();
+        const serverNames = new Set(serverContacts.map(c => c.name));
+        const localOnly = savedContacts.filter(c => !serverNames.has(c.name));
+        for (const c of localOnly) {
+          await fetch('/api/contacts', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ name: c.name, venmo: c.venmo || '', zelle: c.zelle || '', phone: c.phone || '' }),
+          }).catch(() => {});
+        }
+        const merged = [...serverContacts, ...localOnly];
+        setSavedContacts(merged);
+        localStorage.setItem('split_contacts', JSON.stringify(merged));
+      } catch (_) { /* offline: keep local cache */ }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
   const [saveVenmo, setSaveVenmo]         = useState('');
   const [saveZelle, setSaveZelle]         = useState('');
   const [savePhone, setSavePhone]         = useState('');
@@ -101,14 +128,6 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     });
   }
 
-  // ── Receipt scanner ───────────────────────────────────────────
-  const [scannerOpen, setScannerOpen]   = useState(false);
-  const [scanImage, setScanImage]       = useState(null); // { dataUrl, base64, mimeType }
-  const [scanLoading, setScanLoading]   = useState(false);
-  const [scanResult, setScanResult]     = useState(null);
-  const [scanError, setScanError]       = useState('');
-  const fileInputRef                    = useRef(null);
-  const uploadInputRef                  = useRef(null);
   const shareInputRef                   = useRef(null);
 
   // Receipt scanning happens in Muse chat (the old OpenRouter scanner
@@ -241,11 +260,19 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
 
   // ── Saved contacts ────────────────────────────────────────────
   function persistContact(name, v, z, phone) {
+    const contact = { name, venmo: v.trim(), zelle: z.trim(), phone: (phone || '').trim() };
     setSavedContacts(prev => {
-      const next = [...prev.filter(c => c.name !== name), { name, venmo: v.trim(), zelle: z.trim(), phone: (phone || '').trim() }];
+      const next = [...prev.filter(c => c.name !== name), contact];
       localStorage.setItem('split_contacts', JSON.stringify(next));
       return next;
     });
+    if (token) {
+      fetch('/api/contacts', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(contact),
+      }).catch(() => {});
+    }
     setSavingContact(null);
   }
 
@@ -255,6 +282,12 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
       localStorage.setItem('split_contacts', JSON.stringify(next));
       return next;
     });
+    if (token) {
+      fetch(`/api/contacts/${encodeURIComponent(name)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
   }
 
   function formatPhone(value) {
@@ -296,7 +329,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     setItems(prev => prev.filter(item => item.id !== id));
   }
 
-  // ── Receipt scanner helpers ───────────────────────────────────
+  // Downscale + JPEG-encode a receipt photo for sharing
   function preprocessImage(file, maxPx = 1800) {
     return new Promise((resolve) => {
       const img = new Image();
@@ -330,65 +363,6 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
       };
       img.src = url;
     });
-  }
-
-  async function handleImageSelect(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-    e.target.value = '';
-    setScanResult(null);
-    setScanError('');
-    const processed = await preprocessImage(file);
-    setScanImage(processed);
-  }
-
-  async function scanReceipt() {
-    if (!scanImage) return;
-    setScanLoading(true);
-    setScanError('');
-    try {
-      const res = await fetch('/api/scan-receipt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64: scanImage.base64, mimeType: scanImage.mimeType }),
-      });
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
-      setScanResult(data);
-    } catch (err) {
-      setScanError(err.message || 'Failed to scan receipt');
-    } finally {
-      setScanLoading(false);
-    }
-  }
-
-  function applyScannedItems() {
-    if (!scanResult) return;
-    if (scanResult.billName && !billName) setBillName(scanResult.billName);
-    if (scanResult.items?.length) {
-      setItems(prev => [
-        ...prev,
-        ...scanResult.items.map(item => ({
-          id: Date.now() + Math.random(),
-          name: item.name,
-          price: parseFloat(item.price) || 0,
-          assignedTo: [],
-        })),
-      ]);
-    }
-    if (scanResult.tax) { setTax(scanResult.tax); setTaxMode(scanResult.taxMode || '$'); }
-    if (scanResult.tip) { setTip(scanResult.tip); setTipMode(scanResult.tipMode || '$'); }
-    setScannerOpen(false);
-    setScanImage(null);
-    setScanResult(null);
-    setScanError('');
-  }
-
-  function closeScanner() {
-    setScannerOpen(false);
-    setScanImage(null);
-    setScanResult(null);
-    setScanError('');
   }
 
   function toggleAssignment(itemId, person) {
@@ -854,93 +828,6 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
               {zelleCopied ? 'Now open your banking app → Zelle → paste to send.' : 'Copy the info above, then open your banking app and navigate to Zelle.'}
             </p>
             <button className="btn-secondary" style={{ marginTop: 4, width: '100%' }} onClick={() => setZellePickerOpen(false)}>Done</button>
-          </div>
-        </div>
-      )}
-
-      {/* ── Receipt scanner modal ──────────────────────────── */}
-      {scannerOpen && (
-        <div className="receipt-overlay" onClick={closeScanner}>
-          <div className="receipt-modal" onClick={e => e.stopPropagation()}>
-            <div className="receipt-modal-header">
-              <span><FontAwesomeIcon icon={faReceipt} style={{ marginRight: 8 }} />Scan Receipt</span>
-              <button className="receipt-close-btn" onClick={closeScanner}>
-                <FontAwesomeIcon icon={faXmark} />
-              </button>
-            </div>
-
-            {!scanImage ? (
-              <div className="receipt-upload-area">
-                <div className="receipt-upload-options">
-                  <label className="receipt-upload-option">
-                    <FontAwesomeIcon icon={faCamera} className="receipt-camera-icon" />
-                    <span className="receipt-upload-label">Take Photo</span>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      onChange={handleImageSelect}
-                      style={{ display: 'none' }}
-                    />
-                  </label>
-                  <label className="receipt-upload-option">
-                    <FontAwesomeIcon icon={faUpload} className="receipt-camera-icon" />
-                    <span className="receipt-upload-label">Upload Photo</span>
-                    <input
-                      ref={uploadInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleImageSelect}
-                      style={{ display: 'none' }}
-                    />
-                  </label>
-                </div>
-                <span className="receipt-upload-hint">Supports JPG, PNG, WEBP</span>
-              </div>
-            ) : (
-              <div className="receipt-preview-wrap">
-                <img src={scanImage.dataUrl} className="receipt-preview-img" alt="Receipt preview" />
-                <div className="receipt-preview-actions">
-                  <button className="receipt-retake-btn" onClick={() => { setScanImage(null); setScanResult(null); setScanError(''); }}>
-                    Retake
-                  </button>
-                  <button className="receipt-scan-btn" onClick={scanReceipt} disabled={scanLoading}>
-                    {scanLoading ? (
-                      <><span className="receipt-spinner" />Scanning…</>
-                    ) : 'Scan'}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {scanError && <div className="receipt-scan-error">{scanError}</div>}
-
-            {scanResult && (
-              <div className="receipt-results">
-                <div className="receipt-results-title">
-                  {scanResult.billName && <strong>{scanResult.billName}</strong>}
-                  <span>{scanResult.items?.length || 0} item{scanResult.items?.length !== 1 ? 's' : ''} found</span>
-                </div>
-                <div className="receipt-results-list">
-                  {scanResult.items?.map((item, i) => (
-                    <div key={i} className="receipt-result-row">
-                      <span className="receipt-result-name">{item.name}</span>
-                      <span className="receipt-result-price">${parseFloat(item.price).toFixed(2)}</span>
-                    </div>
-                  ))}
-                  {(scanResult.tax || scanResult.tip) && (
-                    <div className="receipt-result-extras">
-                      {scanResult.tax && <span>Tax: ${parseFloat(scanResult.tax).toFixed(2)}</span>}
-                      {scanResult.tip && <span>Tip: ${parseFloat(scanResult.tip).toFixed(2)}</span>}
-                    </div>
-                  )}
-                </div>
-                <button className="receipt-apply-btn" onClick={applyScannedItems}>
-                  Apply to Bill
-                </button>
-              </div>
-            )}
           </div>
         </div>
       )}
