@@ -108,6 +108,38 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   const [scanError, setScanError]       = useState('');
   const fileInputRef                    = useRef(null);
   const uploadInputRef                  = useRef(null);
+  const shareInputRef                   = useRef(null);
+
+  // Receipt scanning happens in Muse chat (the old OpenRouter scanner
+  // is broken and costs money to fix). iOS has no deep link to open
+  // Muse with a prefilled message, so use the share sheet: pick or
+  // take the receipt photo, then share photo + premade message to
+  // the Muse app in one step.
+  async function shareReceiptToClaude(e) {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const others = people.filter(p => p && p !== MY_NAME);
+    const text = 'Split this receipt for me'
+      + (billName ? ` (${billName})` : '')
+      + (others.length ? ` between me, ${others.join(', ')}` : '')
+      + '. Each dish is one person unless I say otherwise.';
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], text });
+      } else if (navigator.share) {
+        await navigator.share({ text });
+      } else {
+        await navigator.clipboard.writeText(text);
+        alert('Message copied — paste it in Muse and attach the receipt photo.');
+      }
+    } catch (err) {
+      if (err && err.name !== 'AbortError') {
+        try { await navigator.clipboard.writeText(text); } catch {}
+        alert('Message copied — paste it in Muse and attach the receipt photo.');
+      }
+    }
+  }
 
   useEffect(() => {
     onDirtyChange?.(billName !== '' || people.length > 1 || items.length > 0);
@@ -782,11 +814,18 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
           {items.length > 0 && <span className="badge">{items.length}</span>}
           <button
             className="receipt-scan-trigger"
-            onClick={() => setScannerOpen(true)}
-            title="Scan receipt"
+            onClick={() => shareInputRef.current && shareInputRef.current.click()}
+            title="Scan receipt with Muse"
           >
             <FontAwesomeIcon icon={faCamera} />
           </button>
+          <input
+            ref={shareInputRef}
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={shareReceiptToClaude}
+          />
         </div>
         <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="split-row">
