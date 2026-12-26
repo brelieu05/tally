@@ -44,6 +44,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   const [savingContact, setSavingContact] = useState(null); // name of person whose save form is open
   const [saveVenmo, setSaveVenmo]         = useState('');
   const [saveZelle, setSaveZelle]         = useState('');
+  const [savePhone, setSavePhone]         = useState('');
 
   const [paidStatus, setPaidStatus] = useState({}); // { [personName]: true } for people who paid
 
@@ -190,9 +191,9 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   }
 
   // ── Saved contacts ────────────────────────────────────────────
-  function persistContact(name, v, z) {
+  function persistContact(name, v, z, phone) {
     setSavedContacts(prev => {
-      const next = [...prev.filter(c => c.name !== name), { name, venmo: v.trim(), zelle: z.trim() }];
+      const next = [...prev.filter(c => c.name !== name), { name, venmo: v.trim(), zelle: z.trim(), phone: (phone || '').trim() }];
       localStorage.setItem('split_contacts', JSON.stringify(next));
       return next;
     });
@@ -227,6 +228,8 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     const v = existing?.venmo || '';
     setSaveVenmo(v && !v.startsWith('@') ? '@' + v : v);
     setSaveZelle(existing?.zelle || '');
+    const existingDigits = (existing?.phone || existing?.zelle || '').replace(/\D/g, '');
+    setSavePhone(existingDigits.length >= 10 ? formatPhone(existingDigits) : (existing?.phone || ''));
     setSavingContact(prev => prev === name ? null : name);
   }
 
@@ -592,7 +595,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
         .filter(p => p && p !== MY_NAME)
         .map(p => {
           const contact = savedContacts.find(c => c.name === p);
-          const digits = (contact?.zelle || '').replace(/\D/g, '');
+          const digits = (contact?.phone || contact?.zelle || '').replace(/\D/g, '');
           return digits.length >= 10 ? digits : null;
         })
         .filter(Boolean);
@@ -734,12 +737,23 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
                   placeholder="phone or email"
                   value={saveZelle}
                   onChange={e => handleZelleChange(e.target.value, setSaveZelle)}
-                  onKeyDown={e => e.key === 'Enter' && persistContact(savingContact, saveVenmo, saveZelle)}
+                  onKeyDown={e => e.key === 'Enter' && persistContact(savingContact, saveVenmo, saveZelle, savePhone)}
+                />
+              </div>
+              <div className="split-pct-wrap" style={{ marginTop: 8 }}>
+                <span className="split-payment-prefix">Phone</span>
+                <input
+                  className="text-input split-payment-input"
+                  placeholder="for group texts"
+                  inputMode="tel"
+                  value={savePhone}
+                  onChange={e => setSavePhone(formatPhone(e.target.value))}
+                  onKeyDown={e => e.key === 'Enter' && persistContact(savingContact, saveVenmo, saveZelle, savePhone)}
                 />
               </div>
               <div className="contact-save-actions">
                 <button className="contact-save-cancel" onClick={() => setSavingContact(null)}>Cancel</button>
-                <button className="contact-save-confirm" onClick={() => persistContact(savingContact, saveVenmo, saveZelle)}>Save</button>
+                <button className="contact-save-confirm" onClick={() => persistContact(savingContact, saveVenmo, saveZelle, savePhone)}>Save</button>
               </div>
             </div>
           )}
