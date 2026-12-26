@@ -117,8 +117,6 @@ export default function SplitHistory({ token }) {
               <a
                 className="split-history-btn"
                 href={`/split/${id}`}
-                target="_blank"
-                rel="noreferrer"
                 title="Open"
               >
                 <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
