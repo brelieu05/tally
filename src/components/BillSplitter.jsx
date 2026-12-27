@@ -9,7 +9,7 @@ const TIP_PRESETS = [15, 18, 20];
 // Extract bill ID from path: /split/:id
 function getBillId() {
   const parts = window.location.pathname.split('/');
-  return parts[2] || null;
+  return parts[1] === 'split' ? (parts[2] || null) : null;
 }
 
 export default function BillSplitter({ embedded = false, onDirtyChange, categories = [], token = '', accountId = null, onExpenseAdded, onBillLoaded }) {
@@ -503,7 +503,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
         versionRef.current = data.version;
         lastSavedRef.current = JSON.stringify(payload);
         setShareId(id);
-        window.history.replaceState(null, '', `/split/${id}`);
+        if (!window.location.pathname.startsWith('/demo')) window.history.replaceState(null, '', `/split/${id}`);
       }
       onDirtyChange?.(false);
       return id;
