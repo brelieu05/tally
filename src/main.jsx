@@ -1,7 +1,8 @@
-import { StrictMode, Component } from 'react';
+import { StrictMode, Component, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import BillSplitter from './components/BillSplitter.jsx';
+import PullToRefresh from './components/PullToRefresh.jsx';
 import './App.css';
 
 // A render crash used to leave a blank beige page with no clue why.
@@ -45,13 +46,24 @@ class ErrorBoundary extends Component {
 window.__tallyMounted = true;
 const root = createRoot(document.getElementById('root'));
 
+// Standalone split page (shared link, not logged in): pull-to-refresh
+// remounts the splitter so it reloads the bill from the server.
+function StandaloneSplit() {
+  const [refreshKey, setRefreshKey] = useState(0);
+  return (
+    <PullToRefresh onRefresh={() => setRefreshKey(k => k + 1)}>
+      <BillSplitter key={refreshKey} />
+    </PullToRefresh>
+  );
+}
+
 const isSplitPath = window.location.pathname.startsWith('/split/');
 const isLoggedIn  = !!localStorage.getItem('tally_token') || window.location.hostname === 'localhost';
 
 root.render(
   <StrictMode>
     <ErrorBoundary>
-      {isSplitPath && !isLoggedIn ? <BillSplitter /> : <App />}
+      {isSplitPath && !isLoggedIn ? <StandaloneSplit /> : <App />}
     </ErrorBoundary>
   </StrictMode>
 );

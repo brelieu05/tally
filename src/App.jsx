@@ -12,6 +12,7 @@ import BillSplitter from './components/BillSplitter';
 import SplitHistory from './components/SplitHistory';
 import DebtTracker from './components/DebtTracker';
 import Budget from './components/Budget';
+import PullToRefresh from './components/PullToRefresh';
 
 function authHeaders(token) {
   return { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' };
@@ -46,6 +47,7 @@ export default function App() {
   const [pendingOps, setPendingOps] = useState(() => getQueue());
   const [syncing, setSyncing]       = useState(false);
   const [syncDone, setSyncDone]     = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const syncingRef = useRef(false);
   const syncRef    = useRef(null);
 
@@ -356,8 +358,14 @@ export default function App() {
   const titles = { home: 'tally', weekly: 'weekly', monthly: 'monthly', budget: 'budget', debt: 'debt', split: 'split' };
   const currentAccount = accounts.find(a => a.id === currentAccountId);
 
+  async function handlePullRefresh() {
+    setRefreshKey(k => k + 1); // remount tab content so it refetches
+    if (token) await fetchAll(currentAccountId);
+  }
+
   return (
     <div className="app">
+    <PullToRefresh onRefresh={handlePullRefresh}>
       <header className="app-header">
         <span className="app-title">
           <button className="header-home-btn" onClick={() => handleTabChange('home')}>
@@ -401,7 +409,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="app-main">
+      <main className="app-main" key={refreshKey}>
         {tab === 'home' && (
           <>
             <AddExpense
@@ -487,6 +495,7 @@ export default function App() {
         </div>
       )}
 
+    </PullToRefresh>
       <nav className="bottom-nav">
         {tabs.map(({ id, label, icon, activeIcon }) => (
           <button
