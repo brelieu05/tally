@@ -91,6 +91,16 @@ export default function PeopleTab({ token }) {
     return `${head}\n${lines.join('\n')}${pay}`;
   }
 
+  function reminderSmsHref(person) {
+    const contact = contacts.find(c => c.name === person.name);
+    let number = (contact?.phone || '').replace(/[^\d+]/g, '');
+    if (!number) {
+      const zelleDigits = (contact?.zelle || '').replace(/\D/g, '');
+      if (zelleDigits.length >= 10) number = zelleDigits;
+    }
+    return `sms:${number}&body=${encodeURIComponent(reminderText(person))}`;
+  }
+
   async function copyReminder(person) {
     try {
       await navigator.clipboard.writeText(reminderText(person));
@@ -200,8 +210,11 @@ export default function PeopleTab({ token }) {
                     <button className="btn-secondary" onClick={() => recordPayment(person, Math.abs(person.net))}>
                       Mark settled
                     </button>
-                    <button className="btn-secondary" onClick={() => copyReminder(person)}>
-                      <FontAwesomeIcon icon={copied === person.name ? faCheck : faCopy} /> Reminder
+                    <a className="btn-secondary people-reminder-btn" href={reminderSmsHref(person)}>
+                      Text reminder
+                    </a>
+                    <button className="btn-secondary" title="Copy reminder text" onClick={() => copyReminder(person)}>
+                      <FontAwesomeIcon icon={copied === person.name ? faCheck : faCopy} />
                     </button>
                   </div>
                 </div>

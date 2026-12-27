@@ -2302,3 +2302,4 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 .people-item-delete { color: var(--text-muted); font-size: 12px; padding: 4px; }
 .people-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .people-pay-input { width: 110px; }
+.people-reminder-btn { text-align: center; text-decoration: none; }
