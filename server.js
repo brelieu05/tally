@@ -189,7 +189,44 @@ function newSplitId() {
   return [...bytes].map(b => alphabet[b % 36]).join('');
 }
 
+
+// Empty, unused splits (created by tapping Share/Text group, then
+// abandoned) get swept so they don't pile up in the database. A split
+// counts as empty when it has no items and no bill name. Only splits untouched for over an hour are deleted, so a
+// split someone is actively setting up is never swept mid-edit.
+function isEmptySplit(data) {
+  if (!data || typeof data !== 'object') return true;
+  const noItems = !Array.isArray(data.items) || data.items.length === 0;
+  const noName = !String(data.billName || '').trim();
+  // Tax/tip don't count: the client defaults tax to 7.25% on a fresh
+  // split, and amounts are meaningless with no items anyway.
+  return noItems && noName;
+}
+
+async function cleanupEmptySplits() {
+  try {
+    if (isLocal) {
+      const cutoff = Date.now() - 60 * 60 * 1000;
+      for (const [id, entry] of Object.entries(mem.splitBills)) {
+        if (isEmptySplit(entry.data) && new Date(entry.created_at).getTime() < cutoff) {
+          delete mem.splitBills[id];
+        }
+      }
+      return;
+    }
+    await pool.query(`
+      DELETE FROM split_bills
+      WHERE updated_at < NOW() - INTERVAL '1 hour'
+        AND (data->'items' IS NULL OR jsonb_array_length(data->'items') = 0)
+        AND COALESCE(TRIM(data->>'billName'), '') = ''
+    `);
+  } catch (err) {
+    console.error('Empty split cleanup failed:', err.message);
+  }
+}
+
 app.post('/api/split', async (req, res) => {
+  cleanupEmptySplits(); // fire-and-forget sweep of abandoned empty splits
   const data = req.body;
   if (!data || typeof data !== 'object') return res.status(400).json({ error: 'Invalid data' });
 
