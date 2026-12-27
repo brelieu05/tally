@@ -27,6 +27,7 @@ export default function PeopleTab({ token }) {
   const [formDirection, setFormDirection] = useState('owes'); // owes | iowe
   // Record payment (per expanded person)
   const [payAmount, setPayAmount] = useState('');
+  const [confirmSettle, setConfirmSettle] = useState(false);
 
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
 
@@ -168,7 +169,7 @@ export default function PeopleTab({ token }) {
           const isOpen = expanded === person.name;
           return (
             <div key={person.name} className="people-row-wrap">
-              <button className="people-row" onClick={() => { setExpanded(isOpen ? null : person.name); setPayAmount(''); }}>
+              <button className="people-row" onClick={() => { setExpanded(isOpen ? null : person.name); setPayAmount(''); setConfirmSettle(false); }}>
                 <span className="split-person-avatar">{(person.name?.[0] || '?').toUpperCase()}</span>
                 <span className="people-row-info">
                   <span className="people-row-name">{person.name}</span>
@@ -202,21 +203,34 @@ export default function PeopleTab({ token }) {
                       )}
                     </div>
                   ))}
-                  <div className="people-actions">
-                    <input className="text-input people-pay-input" placeholder="Payment $" inputMode="decimal"
+                  <div className="people-pay-row">
+                    <input className="text-input people-pay-input" placeholder="Payment amount" inputMode="decimal"
                       value={payAmount} onChange={e => setPayAmount(e.target.value)} />
-                    <button className="btn-secondary" disabled={!parseFloat(payAmount)}
-                      onClick={() => recordPayment(person, payAmount)}>Record</button>
-                    <button className="btn-secondary" onClick={() => recordPayment(person, Math.abs(person.net))}>
-                      Mark settled
-                    </button>
+                    <button className="people-record-btn" disabled={!parseFloat(payAmount)}
+                      onClick={() => recordPayment(person, payAmount)}>Record payment</button>
+                  </div>
+                  <div className="people-remind-row">
                     <a className="btn-secondary people-reminder-btn" href={reminderSmsHref(person)}>
                       Text reminder
                     </a>
-                    <button className="btn-secondary" title="Copy reminder text" onClick={() => copyReminder(person)}>
+                    <button className="btn-secondary people-copy-btn" title="Copy reminder text" onClick={() => copyReminder(person)}>
                       <FontAwesomeIcon icon={copied === person.name ? faCheck : faCopy} />
                     </button>
                   </div>
+                  {confirmSettle ? (
+                    <div className="people-settle-confirm">
+                      <span>Settle the full {money(Math.abs(person.net))}?</span>
+                      <button className="people-settle-yes"
+                        onClick={() => { setConfirmSettle(false); recordPayment(person, Math.abs(person.net)); }}>
+                        Yes, settled
+                      </button>
+                      <button className="people-settle-no" onClick={() => setConfirmSettle(false)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <button className="people-settle-btn" onClick={() => setConfirmSettle(true)}>
+                      Mark settled
+                    </button>
+                  )}
                 </div>
               )}
             </div>
