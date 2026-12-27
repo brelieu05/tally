@@ -1,9 +1,9 @@
-import { StrictMode, Component, useState } from 'react';
+import { StrictMode, Component, useState, lazy, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import BillSplitter from './components/BillSplitter.jsx';
 import PullToRefresh from './components/PullToRefresh.jsx';
-import DemoLanding from './components/DemoLanding.jsx';
+const DemoLanding = lazy(() => import('./components/DemoLanding.jsx'));
 import { installDemoMock } from './demo.js';
 import './App.css';
 
@@ -68,7 +68,7 @@ const isLoggedIn  = !!localStorage.getItem('tally_token') || window.location.hos
 root.render(
   <StrictMode>
     <ErrorBoundary>
-      {isDemoLanding ? <DemoLanding /> : isSplitPath && !isLoggedIn ? <StandaloneSplit /> : <App />}
+      {isDemoLanding ? <Suspense fallback={null}><DemoLanding /></Suspense> : isSplitPath && !isLoggedIn ? <StandaloneSplit /> : <App />}
     </ErrorBoundary>
   </StrictMode>
 );

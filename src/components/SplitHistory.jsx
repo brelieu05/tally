@@ -38,7 +38,7 @@ function billSummary(data) {
   return { total: discounted + taxAmt + tipAmt, itemCount: (data.items || []).length };
 }
 
-export default function SplitHistory({ token }) {
+export default function SplitHistory({ token, onOpen }) {
   const [bills, setBills]     = useState([]);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied]   = useState(null);
@@ -114,13 +114,13 @@ export default function SplitHistory({ token }) {
               >
                 <FontAwesomeIcon icon={isCopied ? faCheck : faLink} />
               </button>
-              <a
+              <button
                 className="split-history-btn"
-                href={`/split/${id}`}
+                onClick={() => onOpen ? onOpen(id) : window.location.assign(`/split/${id}`)}
                 title="Open"
               >
                 <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
-              </a>
+              </button>
               <button
                 className="split-history-btn split-history-delete"
                 onClick={() => deleteBill(id)}

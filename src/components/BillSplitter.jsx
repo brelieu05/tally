@@ -12,7 +12,7 @@ function getBillId() {
   return parts[1] === 'split' ? (parts[2] || null) : null;
 }
 
-export default function BillSplitter({ embedded = false, onDirtyChange, categories = [], token = '', accountId = null, onExpenseAdded, onBillLoaded }) {
+export default function BillSplitter({ embedded = false, onDirtyChange, categories = [], token = '', accountId = null, onExpenseAdded, onBillLoaded, initialShareId = null }) {
   const MY_NAME  = import.meta.env.VITE_MY_NAME  || '';
   const MY_VENMO = window.location.pathname.startsWith('/demo') ? '@demo-user' : (import.meta.env.VITE_MY_VENMO || '');
   const MY_ZELLE = window.location.pathname.startsWith('/demo') ? '555-0100' : (import.meta.env.VITE_MY_ZELLE || '');
@@ -85,7 +85,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
     navigator.clipboard.writeText(zelle).then(() => setZelleCopied(true)).catch(() => {});
   }
 
-  const [shareId, setShareId]       = useState(getBillId); // reuse if already shared
+  const [shareId, setShareId]       = useState(() => initialShareId || getBillId()); // reuse if already shared
   const [splitExpenseId, setSplitExpenseId] = useState(null); // expense created from this split
   const [copied, setCopied]         = useState(false);
   const [sharing, setSharing]       = useState(false);
@@ -243,7 +243,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
 
   // Load bill from server if URL has an ID
   useEffect(() => {
-    const id = getBillId();
+    const id = initialShareId || getBillId();
     if (!id) return;
     fetch(`/api/split/${id}`)
       .then(r => r.ok ? r.json() : Promise.reject())

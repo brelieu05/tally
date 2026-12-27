@@ -32,6 +32,7 @@ export default function App() {
     return new URLSearchParams(window.location.search).get('tab') || 'home';
   });
   const [splitView, setSplitView] = useState('new');
+  const [openBillId, setOpenBillId] = useState(null);
   const [expenses, setExpenses] = useState([]);
   const [categories, setCategories] = useState([]);
   const [accounts, setAccounts] = useState([]);
@@ -452,8 +453,8 @@ export default function App() {
               <button className={`split-subtab ${splitView === 'history' ? 'active' : ''}`} onClick={() => handleSplitViewChange('history')}>History</button>
               <button className={`split-subtab ${splitView === 'people' ? 'active' : ''}`} onClick={() => handleSplitViewChange('people')}>People</button>
             </div>
-            {splitView === 'new'     && <BillSplitter embedded onDirtyChange={setSplitDirty} categories={categories} token={token} accountId={currentAccountId} onExpenseAdded={exp => setExpenses(prev => prev.some(e => e.id === exp.id) ? prev.map(e => e.id === exp.id ? exp : e) : [exp, ...prev])} onBillLoaded={() => { if (!IS_DEMO) window.history.replaceState(null, '', '/'); }} />}
-            {splitView === 'history' && <SplitHistory token={token} />}
+            {splitView === 'new'     && <BillSplitter key={openBillId || 'new'} initialShareId={openBillId} embedded onDirtyChange={setSplitDirty} categories={categories} token={token} accountId={currentAccountId} onExpenseAdded={exp => setExpenses(prev => prev.some(e => e.id === exp.id) ? prev.map(e => e.id === exp.id ? exp : e) : [exp, ...prev])} onBillLoaded={() => { if (!IS_DEMO) window.history.replaceState(null, '', '/'); }} />}
+            {splitView === 'history' && <SplitHistory token={token} onOpen={id => { setOpenBillId(id); setSplitView('new'); }} />}
             {splitView === 'people'  && <PeopleTab token={token} />}
           </>
         )}
