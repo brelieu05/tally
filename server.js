@@ -77,6 +77,8 @@ const mem = {
   splitBills:    {},
   contacts:      [],
   pushSubs:      [],
+  ious:          [],
+  nextIouId:     1,
   settings:      {},
   nextAccountId: 2,
   nextCatId:     8,
@@ -148,6 +150,17 @@ async function initDb() {
       data       JSONB NOT NULL,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
+    CREATE TABLE IF NOT EXISTS ious (
+      id          SERIAL PRIMARY KEY,
+      person      TEXT NOT NULL,
+      amount      NUMERIC(12,2) NOT NULL,
+      note        TEXT NOT NULL DEFAULT '',
+      kind        TEXT NOT NULL DEFAULT 'iou',
+      external_id TEXT,
+      created_at  TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS ious_external_id_key
+      ON ious (external_id) WHERE external_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       endpoint     TEXT PRIMARY KEY,
       subscription JSONB NOT NULL,
@@ -1007,6 +1020,158 @@ app.get('/api/widget/summary', requireWidgetAuth, async (req, res) => {
   });
 });
 
+
+
+// ── People: who owes whom ──────────────────────────────────────
+// Balances net unpaid split shares against manual IOUs/payments.
+// Positive net = they owe Brendan; negative = Brendan owes them.
+const MY_NAME = process.env.MY_NAME || 'Brendan';
+
+function splitShares(data) {
+  const people = (data.people || []).filter(Boolean);
+  const items = data.items || [];
+  if (!people.length || !items.length) return {};
+  const subtotal = items.reduce((s, i) => s + (parseFloat(i.price) || 0), 0);
+  if (subtotal <= 0) return {};
+  const amount = (value, mode, base) => {
+    const v = String(value ?? '').trim() ? parseFloat(value) || 0 : 0;
+    return mode === '$' ? v : base * v / 100;
+  };
+  const discount = Math.min(amount(data.discount, data.discountMode, subtotal), subtotal);
+  const discounted = subtotal - discount;
+  const tax = amount(data.tax, data.taxMode, discounted);
+  const tip = amount(data.tip, data.tipMode, discounted);
+  const grand = discounted + tax + tip;
+  const raw = {};
+  for (const person of people) {
+    let personSub = 0;
+    for (const item of items) {
+      const assignees = (item.assignedTo && item.assignedTo.length) ? item.assignedTo : people;
+      if (assignees.includes(person)) personSub += (parseFloat(item.price) || 0) / assignees.length;
+    }
+    const share = personSub / subtotal;
+    raw[person] = personSub - share * discount + share * tax + share * tip;
+  }
+  const totalCents = Math.round(grand * 100);
+  const floors = {};
+  for (const p of people) floors[p] = Math.floor(raw[p] * 100);
+  let remainder = totalCents - Object.values(floors).reduce((s, c) => s + c, 0);
+  const byFrac = [...people].sort((a, b) => (raw[b] * 100 - floors[b]) - (raw[a] * 100 - floors[a]));
+  const cents = { ...floors };
+  for (const p of byFrac) {
+    if (remainder <= 0) break;
+    cents[p] += 1;
+    remainder -= 1;
+  }
+  return Object.fromEntries(people.map(p => [p, cents[p] / 100]));
+}
+
+async function computePeopleBalances() {
+  let bills, ious;
+  if (isLocal) {
+    bills = Object.entries(mem.splitBills).map(([id, e]) => ({ id, data: e.data, created_at: e.created_at }));
+    ious = mem.ious;
+  } else {
+    bills = (await pool.query('SELECT id, data, created_at FROM split_bills')).rows;
+    ious = (await pool.query('SELECT id, person, amount, note, kind, created_at FROM ious ORDER BY created_at')).rows;
+  }
+  const byPerson = {};
+  const add = (name, item) => {
+    if (!name || name === MY_NAME) return;
+    (byPerson[name] ||= { name, net: 0, items: [] });
+    byPerson[name].net = Math.round((byPerson[name].net + item.amount) * 100) / 100;
+    byPerson[name].items.push(item);
+  };
+  for (const bill of bills) {
+    const data = bill.data || {};
+    const shares = splitShares(data);
+    const paidStatus = data.paidStatus || {};
+    const label = data.billName || 'Split';
+    const date = new Date(bill.created_at).toISOString();
+    if (data.paidBy === MY_NAME) {
+      for (const [person, share] of Object.entries(shares)) {
+        if (person === MY_NAME || paidStatus[person] || share <= 0) continue;
+        add(person, { type: 'split', label, amount: share, date, split_id: bill.id });
+      }
+    } else if (data.paidBy && shares[MY_NAME] > 0 && !paidStatus[MY_NAME]) {
+      add(data.paidBy, { type: 'split', label, amount: -shares[MY_NAME], date, split_id: bill.id });
+    }
+  }
+  for (const iou of ious) {
+    add(iou.person, {
+      type: iou.kind, id: iou.id, label: iou.note || (iou.kind === 'payment' ? 'Payment' : 'IOU'),
+      amount: parseFloat(iou.amount), date: new Date(iou.created_at).toISOString(),
+    });
+  }
+  const now = Date.now();
+  const people = Object.values(byPerson)
+    .filter(p => Math.abs(p.net) >= 0.005)
+    .map(p => {
+      const open = p.items.filter(i => Math.sign(i.amount) === Math.sign(p.net));
+      const oldest = open.length ? Math.min(...open.map(i => new Date(i.date).getTime())) : now;
+      return { ...p, oldest_days: Math.max(0, Math.floor((now - oldest) / 86400000)),
+               items: p.items.sort((a, b) => new Date(b.date) - new Date(a.date)) };
+    })
+    .sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
+  return {
+    people,
+    total_owed_to_me: Math.round(people.filter(p => p.net > 0).reduce((s, p) => s + p.net, 0) * 100) / 100,
+    total_i_owe: Math.round(-people.filter(p => p.net < 0).reduce((s, p) => s + p.net, 0) * 100) / 100,
+  };
+}
+
+app.get('/api/people', requireAuthOrSyncKey, async (req, res) => {
+  res.json(await computePeopleBalances());
+});
+
+app.post('/api/ious', requireAuth, async (req, res) => {
+  const { person, amount, note } = req.body || {};
+  const amt = parseFloat(amount);
+  if (!person?.trim() || !amt) return res.status(400).json({ error: 'person and amount required' });
+  if (isLocal) {
+    const iou = { id: mem.nextIouId++, person: person.trim(), amount: amt, note: note || '', kind: 'iou', created_at: new Date().toISOString() };
+    mem.ious.push(iou);
+    return res.json(iou);
+  }
+  const { rows } = await pool.query(
+    'INSERT INTO ious (person, amount, note) VALUES ($1, $2, $3) RETURNING *',
+    [person.trim(), amt, note || '']
+  );
+  res.json(rows[0]);
+});
+
+// Record a payment against a person's balance. Amount is positive;
+// direction follows the sign of their current net. external_id
+// dedupes auto-matched bank payments from the sync helper.
+app.post('/api/ious/payment', requireAuthOrSyncKey, async (req, res) => {
+  const { person, amount, note, external_id } = req.body || {};
+  const amt = Math.abs(parseFloat(amount));
+  if (!person?.trim() || !amt) return res.status(400).json({ error: 'person and amount required' });
+  const { people } = await computePeopleBalances();
+  const entry = people.find(p => p.name === person.trim());
+  const signed = entry && entry.net < 0 ? amt : -amt;
+  if (isLocal) {
+    if (external_id && mem.ious.some(i => i.external_id === external_id)) {
+      return res.json({ success: true, deduped: true });
+    }
+    const iou = { id: mem.nextIouId++, person: person.trim(), amount: signed, note: note || 'Payment', kind: 'payment', external_id: external_id || null, created_at: new Date().toISOString() };
+    mem.ious.push(iou);
+    return res.json(iou);
+  }
+  const { rows } = await pool.query(
+    `INSERT INTO ious (person, amount, note, kind, external_id) VALUES ($1, $2, $3, 'payment', $4)
+     ON CONFLICT (external_id) WHERE external_id IS NOT NULL DO NOTHING RETURNING *`,
+    [person.trim(), signed, note || 'Payment', external_id || null]
+  );
+  res.json(rows[0] || { success: true, deduped: true });
+});
+
+app.delete('/api/ious/:id', requireAuth, async (req, res) => {
+  const id = parseInt(req.params.id);
+  if (isLocal) { mem.ious = mem.ious.filter(i => i.id !== id); return res.json({ success: true }); }
+  await pool.query('DELETE FROM ious WHERE id = $1', [id]);
+  res.json({ success: true });
+});
 
 // ── Web Push notifications ─────────────────────────────────────
 // VAPID keys come from env if set; otherwise generated once and

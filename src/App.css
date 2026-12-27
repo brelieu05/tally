@@ -2266,3 +2266,39 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 @keyframes ptr-spin {
   to { transform: rotate(360deg); }
 }
+
+/* ── People (who owes me) ─────────────────────────────── */
+.people-add-btn {
+  width: 28px; height: 28px; border-radius: 50%;
+  background: var(--orange); color: #fff; font-size: 12px;
+  display: flex; align-items: center; justify-content: center;
+}
+.people-totals {
+  display: flex; gap: 24px; padding: 4px 0 12px;
+  border-bottom: 1px solid var(--border); margin-bottom: 4px;
+}
+.people-total-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
+.people-total-value { font-size: 22px; font-weight: 700; }
+.people-form { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.people-direction { display: flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 3px; gap: 2px; }
+.people-direction button { flex: 1; padding: 6px; border-radius: 6px; font-size: 13px; color: var(--text-muted); }
+.people-direction button.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow); }
+.people-row-wrap { border-bottom: 1px solid var(--border); }
+.people-row-wrap:last-child { border-bottom: none; }
+.people-row {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 12px 0; text-align: left; color: var(--text);
+}
+.people-row-info { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.people-row-name { font-weight: 600; font-size: 15px; }
+.people-row-meta { font-size: 12px; color: var(--text-muted); }
+.people-row-amount { font-weight: 700; font-size: 16px; }
+.people-chevron { color: var(--text-muted); font-size: 11px; }
+.people-detail { padding: 0 0 14px 44px; }
+.people-item { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 14px; }
+.people-item-label { flex: 1; min-width: 0; }
+.people-item-label a { color: var(--orange); text-decoration: none; }
+.people-item-date { color: var(--text-muted); font-size: 12px; }
+.people-item-delete { color: var(--text-muted); font-size: 12px; padding: 4px; }
+.people-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.people-pay-input { width: 110px; }

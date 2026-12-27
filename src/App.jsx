@@ -11,6 +11,7 @@ const WeeklyBreakdown  = lazy(() => import('./components/WeeklyBreakdown'));
 const MonthlyBreakdown = lazy(() => import('./components/MonthlyBreakdown'));
 const BillSplitter     = lazy(() => import('./components/BillSplitter'));
 const SplitHistory     = lazy(() => import('./components/SplitHistory'));
+const PeopleTab        = lazy(() => import('./components/PeopleTab'));
 const DebtTracker      = lazy(() => import('./components/DebtTracker'));
 const Budget           = lazy(() => import('./components/Budget'));
 import PullToRefresh from './components/PullToRefresh';
@@ -442,9 +443,11 @@ export default function App() {
             <div className="split-subtabs">
               <button className={`split-subtab ${splitView === 'new' ? 'active' : ''}`} onClick={() => handleSplitViewChange('new')}>New</button>
               <button className={`split-subtab ${splitView === 'history' ? 'active' : ''}`} onClick={() => handleSplitViewChange('history')}>History</button>
+              <button className={`split-subtab ${splitView === 'people' ? 'active' : ''}`} onClick={() => handleSplitViewChange('people')}>People</button>
             </div>
             {splitView === 'new'     && <BillSplitter embedded onDirtyChange={setSplitDirty} categories={categories} token={token} accountId={currentAccountId} onExpenseAdded={exp => setExpenses(prev => prev.some(e => e.id === exp.id) ? prev.map(e => e.id === exp.id ? exp : e) : [exp, ...prev])} onBillLoaded={() => window.history.replaceState(null, '', '/')} />}
             {splitView === 'history' && <SplitHistory token={token} />}
+            {splitView === 'people'  && <PeopleTab token={token} />}
           </>
         )}
               </Suspense>
