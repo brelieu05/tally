@@ -949,6 +949,11 @@ app.get('/api/widget/summary', requireWidgetAuth, async (req, res) => {
     });
     const spent = inRange.filter(e => e.type !== 'income').reduce((s, e) => s + parseFloat(e.amount), 0);
     const income = inRange.filter(e => e.type === 'income').reduce((s, e) => s + parseFloat(e.amount), 0);
+    // Variable spending excludes fixed costs (rent, utilities in Bills)
+    // — this is what the weekly budget pace is measured against.
+    const variableSpent = inRange
+      .filter(e => e.type !== 'income' && e.category !== 'Rent' && e.category !== 'Bills')
+      .reduce((s, e) => s + parseFloat(e.amount), 0);
     const byCat = {};
     for (const e of inRange) {
       if (e.type === 'income') continue;
@@ -960,6 +965,8 @@ app.get('/api/widget/summary', requireWidgetAuth, async (req, res) => {
       spent: Math.round(spent * 100) / 100,
       income: Math.round(income * 100) / 100,
       net: Math.round((income - spent) * 100) / 100,
+      variable_spent: Math.round(variableSpent * 100) / 100,
+      variable_net_out: Math.round((variableSpent - income) * 100) / 100,
       by_category: Object.entries(byCat)
         .map(([category, total]) => ({ category, total: Math.round(total * 100) / 100, color: colorOf(category) }))
         .sort((a, b) => b.total - a.total),
@@ -982,7 +989,7 @@ app.get('/api/widget/summary', requireWidgetAuth, async (req, res) => {
       current: await balanceAt(account, todayStr),
       anchor_as_of: account.balance_as_of ? String(account.balance_as_of).slice(0, 10) : null,
     },
-    week: summarize(fmt(monday), fmt(sunday)),
+    week: { ...summarize(fmt(monday), fmt(sunday)), budget: parseFloat(process.env.WEEKLY_BUDGET) || 300 },
     month: summarize(fmt(monthStart), todayStr),
     recent,
   });
