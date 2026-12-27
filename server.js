@@ -4,6 +4,7 @@ import pg from 'pg';
 import jwt from 'jsonwebtoken';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
+import { gzipSync } from 'zlib';
 
 const { Pool } = pg;
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -20,6 +21,40 @@ const SYNC_API_KEY = process.env.SYNC_API_KEY || null;
 const WIDGET_API_KEY = process.env.WIDGET_API_KEY || null;
 
 app.use(express.json({ limit: '10mb' }));
+
+// Gzip text responses (JS/CSS/HTML/JSON). The bundle alone is ~370KB
+// uncompressed, ~110KB gzipped. Buffers the response, so it only
+// applies to small text payloads, never streams or images.
+app.use((req, res, next) => {
+  if (!/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return next();
+  const chunks = [];
+  const write = res.write.bind(res);
+  const end = res.end.bind(res);
+  res.write = (chunk, ...args) => {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const cb = args.find(a => typeof a === 'function');
+    if (cb) cb();
+    return true;
+  };
+  res.end = (chunk, ...args) => {
+    if (chunk && typeof chunk !== 'function') {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const body = Buffer.concat(chunks);
+    const type = String(res.getHeader('Content-Type') || '');
+    const compressible = /text\/|javascript|json|svg|xml/.test(type);
+    if (body.length > 1024 && compressible && !res.getHeader('Content-Encoding')) {
+      const gz = gzipSync(body);
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', gz.length);
+      res.setHeader('Vary', 'Accept-Encoding');
+      return end(gz);
+    }
+    if (body.length) res.setHeader('Content-Length', body.length);
+    return end(body.length ? body : undefined);
+  };
+  next();
+});
 
 // ── In-memory store (local dev) ────────────────────────────────
 const mem = {
@@ -88,6 +123,10 @@ async function initDb() {
     ALTER TABLE split_bills ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
     CREATE UNIQUE INDEX IF NOT EXISTS expenses_external_id_key
       ON expenses (external_id) WHERE external_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS expenses_account_date_idx
+      ON expenses (account_id, date DESC, created_at DESC);
+    CREATE INDEX IF NOT EXISTS split_bills_updated_at_idx
+      ON split_bills (updated_at);
     CREATE TABLE IF NOT EXISTS loans (
       id               SERIAL PRIMARY KEY,
       name             TEXT NOT NULL,
@@ -555,6 +594,50 @@ app.delete('/api/categories/:id', requireAuth, async (req, res) => {
   }
   await pool.query('DELETE FROM categories WHERE id = $1', [req.params.id]);
   res.json({ success: true });
+});
+
+
+// One round trip for app startup: accounts, categories, the active
+// account's latest expenses, and its balance.
+app.get('/api/bootstrap', requireAuth, async (req, res) => {
+  const requestedId = parseInt(req.query.account_id) || null;
+  let accounts, categories;
+  if (isLocal) {
+    accounts = mem.accounts.map(({ balance_updated_at, ...a }) => a);
+    categories = [...mem.categories].sort((a, b) => a.name.localeCompare(b.name));
+  } else {
+    const [a, c] = await Promise.all([
+      pool.query('SELECT id, name, balance_amount, balance_as_of::text AS balance_as_of FROM accounts ORDER BY created_at'),
+      pool.query('SELECT id, name, color FROM categories ORDER BY name'),
+    ]);
+    accounts = a.rows;
+    categories = c.rows;
+  }
+  const account = accounts.find(a => a.id === requestedId) || accounts[0] || null;
+  let expenses = [];
+  let balance = null;
+  if (account) {
+    if (isLocal) {
+      expenses = mem.expenses
+        .filter(e => e.account_id === account.id)
+        .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
+        .slice(0, 50);
+    } else {
+      const { rows } = await pool.query(
+        'SELECT * FROM expenses WHERE account_id = $1 ORDER BY date DESC, created_at DESC LIMIT 50',
+        [account.id]
+      );
+      expenses = rows;
+    }
+    const full = await getAccount(account.id);
+    const today = new Date().toISOString().slice(0, 10);
+    balance = {
+      anchor_amount: full.balance_amount === null ? null : parseFloat(full.balance_amount),
+      anchor_as_of: full.balance_as_of ? String(full.balance_as_of).slice(0, 10) : null,
+      current: await balanceAt(full, today),
+    };
+  }
+  res.json({ accounts, categories, account_id: account?.id ?? null, expenses, balance });
 });
 
 // ── Expenses ───────────────────────────────────────────────────

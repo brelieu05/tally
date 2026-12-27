@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { getQueue, enqueue, dequeue, cancelByTempId, updateQueuedPayload, makeTempId, isTempId } from './offlineQueue';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faHouse, faCalendarDays, faArrowRightFromBracket, faScissors, faChevronDown, faCheck, faTrashCan, faGraduationCap, faWallet } from '@fortawesome/free-solid-svg-icons';
@@ -6,12 +6,13 @@ import { faCalendar, faChartBar } from '@fortawesome/free-regular-svg-icons';
 import Login from './components/Login';
 import AddExpense from './components/AddExpense';
 import ExpenseList from './components/ExpenseList';
-import WeeklyBreakdown from './components/WeeklyBreakdown';
-import MonthlyBreakdown from './components/MonthlyBreakdown';
-import BillSplitter from './components/BillSplitter';
-import SplitHistory from './components/SplitHistory';
-import DebtTracker from './components/DebtTracker';
-import Budget from './components/Budget';
+// Non-home tabs load on first tap, keeping the initial bundle small
+const WeeklyBreakdown  = lazy(() => import('./components/WeeklyBreakdown'));
+const MonthlyBreakdown = lazy(() => import('./components/MonthlyBreakdown'));
+const BillSplitter     = lazy(() => import('./components/BillSplitter'));
+const SplitHistory     = lazy(() => import('./components/SplitHistory'));
+const DebtTracker      = lazy(() => import('./components/DebtTracker'));
+const Budget           = lazy(() => import('./components/Budget'));
 import PullToRefresh from './components/PullToRefresh';
 
 function authHeaders(token) {
@@ -184,33 +185,23 @@ export default function App() {
 
   useEffect(() => { if (token) fetchAll(currentAccountId); }, [token]);
 
-  async function fetchAll(forAccountId) {
+  async function fetchAll(forAccountId, force = false) {
     setLoading(true);
     try {
-      const [aRes, cRes] = await Promise.all([
-        fetch('/api/accounts',   { headers: authHeaders(token) }),
-        fetch('/api/categories', { headers: authHeaders(token) }),
-      ]);
-      if (aRes.status === 401) { handleLogout(); return; }
-      const [aData, cData] = await Promise.all([aRes.json(), cRes.json()]);
-      setAccounts(aData);
-      setCategories(cData);
-
-      let activeId = forAccountId;
-      if (!activeId || !aData.find(a => a.id === activeId)) {
-        activeId = aData[0]?.id ?? null;
+      const params = new URLSearchParams();
+      if (forAccountId) params.set('account_id', forAccountId);
+      if (force) params.set('_', Date.now()); // bypass SW cache on pull-to-refresh
+      const res = await fetch(`/api/bootstrap?${params}`, { headers: authHeaders(token) });
+      if (res.status === 401) { handleLogout(); return; }
+      const data = await res.json();
+      setAccounts(data.accounts);
+      setCategories(data.categories);
+      if (data.account_id !== currentAccountId) {
+        setCurrentAccountId(data.account_id);
+        if (data.account_id) localStorage.setItem('tally_account_id', data.account_id);
       }
-      if (activeId !== currentAccountId) {
-        setCurrentAccountId(activeId);
-        if (activeId) localStorage.setItem('tally_account_id', activeId);
-      }
-
-      if (activeId) {
-        loadBalanceForAccount(activeId);
-        const eRes = await fetch(`/api/expenses?account_id=${activeId}`, { headers: authHeaders(token) });
-        if (eRes.status === 401) { handleLogout(); return; }
-        setExpenses(await eRes.json());
-      }
+      setExpenses(data.expenses);
+      setBalance(data.balance?.anchor_amount !== null && data.balance?.anchor_amount !== undefined ? data.balance : null);
     } catch (e) {
       console.error(e);
       if (!navigator.onLine) {
@@ -270,6 +261,7 @@ export default function App() {
 
   function handleLogout() {
     localStorage.removeItem('tally_token');
+    if (window.caches) caches.delete('tally-api').catch(() => {});
     setToken(null);
   }
 
@@ -360,7 +352,7 @@ export default function App() {
 
   async function handlePullRefresh() {
     setRefreshKey(k => k + 1); // remount tab content so it refetches
-    if (token) await fetchAll(currentAccountId);
+    if (token) await fetchAll(currentAccountId, true);
   }
 
   return (
@@ -410,6 +402,7 @@ export default function App() {
       )}
 
       <main className="app-main" key={refreshKey}>
+        <Suspense fallback={<div className="card" style={{ textAlign: 'center', color: 'var(--text-muted)' }}>Loading…</div>}>
         {tab === 'home' && (
           <>
             <AddExpense
@@ -443,6 +436,7 @@ export default function App() {
             {splitView === 'history' && <SplitHistory token={token} />}
           </>
         )}
+              </Suspense>
       </main>
 
       {(pendingTab || pendingSplitView) && (

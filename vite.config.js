@@ -29,9 +29,20 @@ export default defineConfig({
         cleanupOutdatedCaches: true,
         // Cache the app shell (HTML/CSS/JS) so it loads instantly
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
-        // API calls always go to the network — never serve stale data
         runtimeCaching: [
           {
+            // Startup data: paint instantly from cache, revalidate in
+            // the background. Pull-to-refresh cache-busts with ?_=.
+            urlPattern: /^\/api\/bootstrap(\?|$)/,
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'tally-api',
+              expiration: { maxEntries: 4, maxAgeSeconds: 60 * 60 * 24 },
+              cacheableResponse: { statuses: [200] },
+            },
+          },
+          {
+            // Every other API call always goes to the network
             urlPattern: /^\/api\//,
             handler: 'NetworkOnly',
           },

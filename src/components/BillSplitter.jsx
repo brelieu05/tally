@@ -430,6 +430,7 @@ export default function BillSplitter({ embedded = false, onDirtyChange, categori
   useEffect(() => {
     if (!shareId) return;
     const interval = setInterval(() => {
+      if (document.visibilityState !== 'visible') return; // pause in background
       fetch(`/api/split/${shareId}`)
         .then(r => r.ok ? r.json() : Promise.reject())
         .then(data => {
