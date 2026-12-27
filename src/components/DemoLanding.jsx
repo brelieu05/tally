@@ -5,7 +5,9 @@ function Phone({ src, alt, className = '' }) {
   return (
     <div className={`demo-phone ${className}`}>
       <div className="demo-phone-notch" />
-      <img src={src} alt={alt} loading="lazy" />
+      <div className="demo-phone-screen">
+        <img src={src} alt={alt} loading="lazy" />
+      </div>
     </div>
   );
 }
