@@ -2,8 +2,8 @@ import { useState, useEffect } from 'react';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faChevronDown, faChevronUp, faCopy, faCheck, faTrash, faPlus, faUsers } from '@fortawesome/free-solid-svg-icons';
 
-const MY_VENMO = import.meta.env.VITE_MY_VENMO || '';
-const MY_ZELLE = import.meta.env.VITE_MY_ZELLE || '';
+const MY_VENMO = window.location.pathname.startsWith('/demo') ? '@demo-user' : (import.meta.env.VITE_MY_VENMO || '');
+const MY_ZELLE = window.location.pathname.startsWith('/demo') ? '555-0100' : (import.meta.env.VITE_MY_ZELLE || '');
 
 function money(n) {
   return (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);

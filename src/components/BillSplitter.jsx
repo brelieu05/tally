@@ -14,8 +14,8 @@ function getBillId() {
 
 export default function BillSplitter({ embedded = false, onDirtyChange, categories = [], token = '', accountId = null, onExpenseAdded, onBillLoaded }) {
   const MY_NAME  = import.meta.env.VITE_MY_NAME  || '';
-  const MY_VENMO = import.meta.env.VITE_MY_VENMO || '';
-  const MY_ZELLE = import.meta.env.VITE_MY_ZELLE || '';
+  const MY_VENMO = window.location.pathname.startsWith('/demo') ? '@demo-user' : (import.meta.env.VITE_MY_VENMO || '');
+  const MY_ZELLE = window.location.pathname.startsWith('/demo') ? '555-0100' : (import.meta.env.VITE_MY_ZELLE || '');
 
   const [billName, setBillName]   = useState('');
   const [splitCategory, setSplitCategory] = useState('');

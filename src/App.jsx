@@ -22,9 +22,10 @@ function authHeaders(token) {
 }
 
 const IS_LOCAL = window.location.hostname === 'localhost';
+const IS_DEMO = window.location.pathname.startsWith('/demo');
 
 export default function App() {
-  const [token, setToken]       = useState(() => IS_LOCAL ? 'local' : localStorage.getItem('tally_token'));
+  const [token, setToken]       = useState(() => IS_DEMO ? 'demo' : IS_LOCAL ? 'local' : localStorage.getItem('tally_token'));
   const isSplitPath = /^\/split\/\w+/.test(window.location.pathname);
   const [tab, setTab]           = useState(() => {
     if (isSplitPath) return 'split';
@@ -47,11 +48,11 @@ export default function App() {
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [newAccountName, setNewAccountName] = useState('');
   const [isOnline, setIsOnline]     = useState(navigator.onLine);
-  const [pendingOps, setPendingOps] = useState(() => getQueue());
+  const [pendingOps, setPendingOps] = useState(() => IS_DEMO ? [] : getQueue());
   const [syncing, setSyncing]       = useState(false);
   const [syncDone, setSyncDone]     = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [notifState, setNotifState] = useState(() => pushSupported() ? Notification.permission : 'unsupported');
+  const [notifState, setNotifState] = useState(() => !IS_DEMO && pushSupported() ? Notification.permission : 'unsupported');
   const syncingRef = useRef(false);
   const syncRef    = useRef(null);
 
@@ -393,13 +394,19 @@ export default function App() {
               <FontAwesomeIcon icon={notifState === 'granted' ? faBell : faBellSlash} />
             </button>
           )}
-          {!IS_LOCAL && (
+          {!IS_LOCAL && !IS_DEMO && (
             <button className="logout-btn" onClick={handleLogout} title="Sign out">
               <FontAwesomeIcon icon={faArrowRightFromBracket} />
             </button>
           )}
         </div>
       </header>
+
+      {IS_DEMO && (
+        <div className="demo-banner">
+          Demo with sample data — changes reset on refresh. <a href="/demo">About this project</a>
+        </div>
+      )}
 
       {(!isOnline || syncing || pendingOps.length > 0 || syncDone) && (
         <div className={`sync-banner${syncDone ? ' sync-banner--done' : ''}`}>

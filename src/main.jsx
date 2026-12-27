@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import BillSplitter from './components/BillSplitter.jsx';
 import PullToRefresh from './components/PullToRefresh.jsx';
+import DemoLanding from './components/DemoLanding.jsx';
+import { installDemoMock } from './demo.js';
 import './App.css';
 
 // A render crash used to leave a blank beige page with no clue why.
@@ -58,12 +60,15 @@ function StandaloneSplit() {
 }
 
 const isSplitPath = window.location.pathname.startsWith('/split/');
+const isDemoLanding = window.location.pathname === '/demo' || window.location.pathname === '/demo/';
+const isDemoApp = window.location.pathname.startsWith('/demo/app');
+if (isDemoApp) installDemoMock();
 const isLoggedIn  = !!localStorage.getItem('tally_token') || window.location.hostname === 'localhost';
 
 root.render(
   <StrictMode>
     <ErrorBoundary>
-      {isSplitPath && !isLoggedIn ? <StandaloneSplit /> : <App />}
+      {isDemoLanding ? <DemoLanding /> : isSplitPath && !isLoggedIn ? <StandaloneSplit /> : <App />}
     </ErrorBoundary>
   </StrictMode>
 );

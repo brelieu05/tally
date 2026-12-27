@@ -75,6 +75,10 @@ export default function Login({ onLogin }) {
             {loading ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
+
+        <p className="login-demo-link">
+          Just looking? <a href="/demo">Try the demo</a> — no account needed.
+        </p>
       </div>
     </div>
   );
