@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { gzipSync } from 'zlib';
+import * as webpush from 'web-push';
 
 const { Pool } = pg;
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -75,6 +76,8 @@ const mem = {
   expenses:      [],
   splitBills:    {},
   contacts:      [],
+  pushSubs:      [],
+  settings:      {},
   nextAccountId: 2,
   nextCatId:     8,
   nextExpId:     1,
@@ -144,6 +147,15 @@ async function initDb() {
       id         TEXT PRIMARY KEY,
       data       JSONB NOT NULL,
       created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint     TEXT PRIMARY KEY,
+      subscription JSONB NOT NULL,
+      created_at   TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS contacts (
       name       TEXT PRIMARY KEY,
@@ -993,6 +1005,133 @@ app.get('/api/widget/summary', requireWidgetAuth, async (req, res) => {
     month: summarize(fmt(monthStart), todayStr),
     recent,
   });
+});
+
+
+// ── Web Push notifications ─────────────────────────────────────
+// VAPID keys come from env if set; otherwise generated once and
+// stored in app_settings so no manual setup is needed.
+let vapidKeys = null;
+async function getVapidKeys() {
+  if (vapidKeys) return vapidKeys;
+  if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+    vapidKeys = { publicKey: process.env.VAPID_PUBLIC_KEY, privateKey: process.env.VAPID_PRIVATE_KEY };
+  } else if (isLocal) {
+    if (!mem.settings.vapid) mem.settings.vapid = JSON.stringify(webpush.generateVAPIDKeys());
+    vapidKeys = JSON.parse(mem.settings.vapid);
+  } else {
+    const { rows } = await pool.query("SELECT value FROM app_settings WHERE key = 'vapid_keys'");
+    if (rows.length) {
+      vapidKeys = JSON.parse(rows[0].value);
+    } else {
+      vapidKeys = webpush.generateVAPIDKeys();
+      await pool.query(
+        "INSERT INTO app_settings (key, value) VALUES ('vapid_keys', $1) ON CONFLICT (key) DO NOTHING",
+        [JSON.stringify(vapidKeys)]
+      );
+      const { rows: check } = await pool.query("SELECT value FROM app_settings WHERE key = 'vapid_keys'");
+      vapidKeys = JSON.parse(check[0].value);
+    }
+  }
+  webpush.setVapidDetails('mailto:brendanlieu05@gmail.com', vapidKeys.publicKey, vapidKeys.privateKey);
+  return vapidKeys;
+}
+
+async function pushToAll(title, body, url = '/') {
+  await getVapidKeys();
+  let subs;
+  if (isLocal) {
+    subs = mem.pushSubs;
+  } else {
+    subs = (await pool.query('SELECT subscription FROM push_subscriptions')).rows.map(r => r.subscription);
+  }
+  let sent = 0;
+  for (const sub of subs) {
+    try {
+      await webpush.sendNotification(sub, JSON.stringify({ title, body, url }));
+      sent++;
+    } catch (err) {
+      if (err.statusCode === 410 || err.statusCode === 404) {
+        if (isLocal) mem.pushSubs = mem.pushSubs.filter(s => s.endpoint !== sub.endpoint);
+        else await pool.query('DELETE FROM push_subscriptions WHERE endpoint = $1', [sub.endpoint]);
+      } else {
+        console.error('Push failed:', err.statusCode || err.message);
+      }
+    }
+  }
+  return sent;
+}
+
+app.get('/api/push/vapid-public-key', requireAuth, async (req, res) => {
+  const keys = await getVapidKeys();
+  res.json({ publicKey: keys.publicKey });
+});
+
+app.post('/api/push-subscribe', requireAuth, async (req, res) => {
+  const sub = req.body;
+  if (!sub?.endpoint) return res.status(400).json({ error: 'subscription required' });
+  if (isLocal) {
+    mem.pushSubs = [...mem.pushSubs.filter(s => s.endpoint !== sub.endpoint), sub];
+  } else {
+    await pool.query(
+      'INSERT INTO push_subscriptions (endpoint, subscription) VALUES ($1, $2) ON CONFLICT (endpoint) DO UPDATE SET subscription = EXCLUDED.subscription',
+      [sub.endpoint, JSON.stringify(sub)]
+    );
+  }
+  res.json({ success: true });
+});
+
+app.post('/api/push/test', requireAuth, async (req, res) => {
+  const sent = await pushToAll('tally', 'Notifications are working.');
+  res.json({ sent });
+});
+
+// Midweek budget pace: computes net variable spending vs the weekly
+// budget and pushes a notification only when trending over (or when
+// force is set). Called by the Wednesday cron via the sync key; the
+// caller passes its local date so "today" is Brendan's today.
+app.post('/api/push/pace-check', requireAuthOrSyncKey, async (req, res) => {
+  const todayStr = /^\d{4}-\d{2}-\d{2}$/.test(req.body?.today || '')
+    ? req.body.today
+    : new Date().toISOString().slice(0, 10);
+  const accountId = parseInt(req.body?.account_id) || 1;
+  const today = new Date(todayStr + 'T00:00:00Z');
+  const monday = new Date(today);
+  monday.setUTCDate(today.getUTCDate() - ((today.getUTCDay() + 6) % 7));
+  const mondayStr = monday.toISOString().slice(0, 10);
+
+  let rows;
+  if (isLocal) {
+    rows = mem.expenses.filter(e => e.account_id === accountId
+      && String(e.date).slice(0, 10) >= mondayStr && String(e.date).slice(0, 10) <= todayStr);
+  } else {
+    rows = (await pool.query(
+      'SELECT amount, category, type FROM expenses WHERE account_id = $1 AND date >= $2 AND date <= $3',
+      [accountId, mondayStr, todayStr]
+    )).rows;
+  }
+  const variableSpent = rows
+    .filter(e => e.type !== 'income' && e.category !== 'Rent' && e.category !== 'Bills')
+    .reduce((s, e) => s + parseFloat(e.amount), 0);
+  const income = rows.filter(e => e.type === 'income')
+    .reduce((s, e) => s + parseFloat(e.amount), 0);
+  const netOut = Math.round((variableSpent - income) * 100) / 100;
+  const budget = parseFloat(process.env.WEEKLY_BUDGET) || 300;
+  const daysElapsed = ((today.getUTCDay() + 6) % 7) + 1;
+  const daysLeft = 7 - daysElapsed;
+  const projected = Math.round(netOut / daysElapsed * 7 * 100) / 100;
+  const remaining = Math.round((budget - netOut) * 100) / 100;
+  const alert = netOut > budget || projected > budget * 1.1;
+
+  let sent = 0;
+  if (alert || req.body?.force) {
+    const money = n => '$' + Math.abs(n).toFixed(2);
+    const body = netOut > budget
+      ? `Already ${money(-remaining)} over the ${money(budget)} budget at ${money(netOut)} net this week.`
+      : `${money(netOut)} net so far, on pace for ${money(projected)} vs ${money(budget)} budget. ${money(daysLeft ? remaining / daysLeft : remaining)}/day left to land on budget.`;
+    sent = await pushToAll('Budget pace', body);
+  }
+  res.json({ alert, sent, net_out: netOut, projected, remaining, budget, days_elapsed: daysElapsed, days_left: daysLeft });
 });
 
 // ── Serve frontend ─────────────────────────────────────────────

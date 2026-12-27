@@ -22,6 +22,7 @@ export default defineConfig({
         ],
       },
       workbox: {
+        importScripts: ['push-sw.js'],
         // Take over immediately on deploy and drop stale precaches,
         // otherwise a cached shell can point at deleted hashed bundles
         skipWaiting: true,

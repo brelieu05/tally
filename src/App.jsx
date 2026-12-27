@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { getQueue, enqueue, dequeue, cancelByTempId, updateQueuedPayload, makeTempId, isTempId } from './offlineQueue';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faHouse, faCalendarDays, faArrowRightFromBracket, faScissors, faChevronDown, faCheck, faTrashCan, faGraduationCap, faWallet } from '@fortawesome/free-solid-svg-icons';
+import { faHouse, faCalendarDays, faArrowRightFromBracket, faScissors, faChevronDown, faCheck, faTrashCan, faGraduationCap, faWallet, faBell, faBellSlash } from '@fortawesome/free-solid-svg-icons';
 import { faCalendar, faChartBar } from '@fortawesome/free-regular-svg-icons';
 import Login from './components/Login';
 import AddExpense from './components/AddExpense';
@@ -14,6 +14,7 @@ const SplitHistory     = lazy(() => import('./components/SplitHistory'));
 const DebtTracker      = lazy(() => import('./components/DebtTracker'));
 const Budget           = lazy(() => import('./components/Budget'));
 import PullToRefresh from './components/PullToRefresh';
+import { enablePush, pushSupported } from './push';
 
 function authHeaders(token) {
   return { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' };
@@ -49,6 +50,7 @@ export default function App() {
   const [syncing, setSyncing]       = useState(false);
   const [syncDone, setSyncDone]     = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [notifState, setNotifState] = useState(() => pushSupported() ? Notification.permission : 'unsupported');
   const syncingRef = useRef(false);
   const syncRef    = useRef(null);
 
@@ -379,6 +381,15 @@ export default function App() {
             <button className="account-pill" onClick={() => setShowAccountModal(true)}>
               {currentAccount.name}
               <FontAwesomeIcon icon={faChevronDown} style={{ fontSize: 10 }} />
+            </button>
+          )}
+          {notifState !== 'unsupported' && (
+            <button
+              className="logout-btn"
+              title={notifState === 'granted' ? 'Notifications on' : 'Enable notifications'}
+              onClick={async () => setNotifState(await enablePush(token))}
+            >
+              <FontAwesomeIcon icon={notifState === 'granted' ? faBell : faBellSlash} />
             </button>
           )}
           {!IS_LOCAL && (
