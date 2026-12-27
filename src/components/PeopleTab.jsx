@@ -228,7 +228,7 @@ export default function PeopleTab({ token }) {
                     </div>
                   ) : (
                     <button className="people-settle-btn" onClick={() => setConfirmSettle(true)}>
-                      Mark settled
+                      <FontAwesomeIcon icon={faCheck} /> Mark settled
                     </button>
                   )}
                 </div>

@@ -2314,9 +2314,10 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 .people-remind-row { display: flex; gap: 8px; margin-top: 8px; }
 .people-copy-btn { flex: 0 0 48px; }
 .people-settle-btn {
-  display: block; width: 100%; margin-top: 12px; padding: 10px;
-  border-top: 1px solid var(--border);
-  font-size: 13px; font-weight: 600; color: var(--text-muted);
+  display: block; width: 100%; margin-top: 12px; padding: 11px;
+  border: 1.5px solid var(--border); border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 14px; font-weight: 600; color: var(--text-muted);
 }
 .people-settle-confirm {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
